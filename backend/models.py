@@ -83,6 +83,76 @@ class RegistroAsistencia(Base):
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Sedes y catálogo de biométricos
+#
+#  Lo que permite que el aparato deje de estar fijado en el código. Ver
+#  docs/superpowers/specs/2026-11-10-plataforma-multibiometrico-design.md §8.1.
+# ═══════════════════════════════════════════════════════════════════════════════
+class Sede(Base):
+    """Un sitio físico con su zona horaria. Toda empresa tiene al menos una.
+
+    La zona horaria NO es decorativa: cuando un aparato no informa su desfase
+    —el `ATTLOG` de ZKTeco da la hora del reloj del equipo, a secas— es esta
+    la que completa el instante de la marcación (§7.5). Entra en el cálculo
+    del día, así que una zona equivocada mete marcas en la fecha equivocada
+    sin que nada falle.
+    """
+    __tablename__ = "sedes"
+
+    id           = Column(Integer, primary_key=True, index=True)
+    nombre       = Column(String, unique=True, nullable=False, index=True)
+    direccion    = Column(String, nullable=True)
+    zona_horaria = Column(String, nullable=False, default="America/Bogota",
+                          server_default="America/Bogota")
+
+    # La relación con `Dispositivo` la añade la Tarea 4, que crea esa tabla.
+
+
+class CatalogoModelo(Base):
+    """Qué marcas y modelos declara soportar el producto, y con qué respaldo.
+
+    Es distinto del estado observado en `Dispositivo`: esto es lo que el
+    producto promete, sembrado con él; aquello es lo que le pasó al aparato
+    concreto de un cliente.
+
+    El anti-objetivo que esta tabla existe para impedir: «prometer marcas no
+    verificadas como si lo estuvieran». Por eso el estado es una taxonomía
+    cerrada en la propia base de datos y el valor por defecto es el
+    pesimista.
+    """
+    __tablename__ = "catalogo_modelos"
+
+    id       = Column(Integer, primary_key=True, index=True)
+    marca    = Column(String, nullable=False, index=True)
+    # Clave del registro de adaptadores (`backend/adaptadores`): es lo que
+    # une una fila del catálogo con el código que sabe hablar con el aparato.
+    tipo     = Column(String, nullable=False, index=True)
+    modelo   = Column(String, nullable=True)      # nulo = la fila habla de la marca
+    firmware = Column(String, nullable=True)      # nulo = sin firmware concreto probado
+    estado   = Column(String, nullable=False, default="sin_verificar",
+                      server_default="sin_verificar")
+    # Qué respalda el estado, o qué requisito arrastra la marca. Obligatorio
+    # de facto para las filas verificadas: sin evidencia escrita, «verificado»
+    # es una promesa sin dueño.
+    notas    = Column(String, nullable=True)
+
+    __table_args__ = (
+        # Cuidado: PostgreSQL y SQLite tratan los NULL como distintos, así que
+        # esta restricción NO impide dos filas de la misma marca con `modelo` y
+        # `firmware` en nulo, que es la forma de las filas de la semilla. La
+        # idempotencia de `init_catalogo` no descansa en ella, sino en buscar
+        # antes de insertar. Lo que sí protege es el catálogo una vez que haya
+        # modelos y firmwares concretos, tras la campaña de pruebas.
+        UniqueConstraint("tipo", "modelo", "firmware",
+                         name="uq_catalogo_tipo_modelo_firmware"),
+        CheckConstraint(
+            "estado IN ('verificado', 'en_pruebas', 'sin_verificar')",
+            name="ck_catalogo_estado_conocido",
+        ),
+    )
+
+
 class Configuracion(Base):
     __tablename__ = "configuracion"
 

@@ -38,6 +38,7 @@ from .auth import (
     create_access_token, init_rbac, PERMISOS,
 )
 from . import config_service
+from . import catalogo_service
 from . import config_correo_service
 from .scheduler import reschedule_report_jobs, scheduler as app_scheduler
 from .timezone import hoy_bogota, ahora_bogota
@@ -89,6 +90,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             db.rollback()
             print(f"[CONFIG ERROR] No se pudo inicializar configuración: {e}")
+
+        # 4. Catálogo de marcas y modelos de biométrico.
+        #    Idempotente: crea lo que falta y no reescribe el estado que se
+        #    haya tocado desde la interfaz durante la campaña de pruebas.
+        try:
+            n = catalogo_service.init_catalogo(db)
+            print(f"[CATALOGO] {n} modelos de biométrico añadidos al catálogo.")
+        except Exception as e:
+            db.rollback()
+            print(f"[CATALOGO ERROR] No se pudo sembrar el catálogo: {e}")
     finally:
         db.close()
 
