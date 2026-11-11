@@ -97,6 +97,8 @@ Cosas que harían fracasar el proyecto aunque todo el código funcionara:
 | La unicidad se ancla al **número de serie** del aparato, no a su identificador interno | Claude |
 | **Pasarela de ingesta compartida que solo reenvía** para el camino de empuje (§7.9) | Claude, por delegación expresa del usuario |
 | REDIHOS pasa al producto nuevo **en modo local**, que es donde ya está (Fase 11) | Claude |
+| Una marca con hora ilegible es un **descarte informado**, no una fila con fecha NULL (§7.4.1) | Claude, por delegación expresa del usuario |
+| `Marcacion` lleva `nombre_reportado` **opcional**, con el mismo estatuto que `crudo`: el núcleo nunca lo mira para decidir (§7.4.2) | Claude, por delegación expresa del usuario |
 
 ---
 
@@ -157,10 +159,54 @@ La marcación canónica que todo adaptador entrega:
 | `instante` | **Momento con zona horaria explícita**, no fecha y hora sueltas |
 | `tipo` | Taxonomía canónica cerrada: `autenticacion_valida`, `autenticacion_fallida`, `evento_sistema` |
 | `crudo` | Código original del fabricante, conservado como ya hace hoy `evento_raw` |
+| `nombre_reportado` | **Opcional, solo diagnóstico y reconciliación.** Ver §7.4.2 |
 
 **Solo las de tipo `autenticacion_valida` entran en el cálculo.** El resto se guarda para diagnóstico y no se cuenta. **Traducir el vocabulario del fabricante a esta taxonomía es responsabilidad del adaptador, siempre.** El núcleo nunca mira el campo `crudo` para decidir nada.
 
 Se conserva el comportamiento actual de inferir entrada y salida por orden cronológico y no por el tipo de evento, para que el modo `entrada_salida` del informe no cambie de significado según la marca del aparato.
+
+#### 7.4.1 Marcas cuyo instante no se puede construir
+
+*Resuelto en la revisión del 11-nov, al cerrar la Tarea 2. La caracterización del extractor destapó el choque.*
+
+`instante` es obligatorio y con zona, así que una marca cuya hora el aparato informa ilegible **no puede cruzar el contrato**. Hoy sí entra: `normalize` devuelve `Event Date` y `Event Time` en nulo y `save_to_db` la persiste con `fecha` y `hora` NULL, siempre que traiga nombre.
+
+Esa fila de hoy no sirve para nada: no se puede asignar a ningún día, nunca aparece en un informe y encima ocupa un hueco en la restricción de unicidad con `NULLS NOT DISTINCT`. Es una pérdida silenciosa disfrazada de registro guardado.
+
+**Decisión:** el adaptador **no** inventa un instante ni devuelve una marcación a medias. Devuelve el evento en una lista aparte de **descartes con motivo** (`crudo` + por qué no se pudo interpretar), que viaja en el resultado de la extracción y **se informa como ya se informa la alerta de extracción incompleta** (`config_service.add_alerta_extraccion`). Nada se descarta en silencio, que es el requisito real; lo que cambia es que deja de fingirse que se guardó.
+
+Esto **sí es un cambio de conducta observable** respecto a hoy, y por tanto una excepción explícita al «refactor sin cambio funcional» de la Fase 2. Se asume a sabiendas y se verifica: la prueba de caracterización que fija la fila con fecha NULL es una de las dos autorizadas a cambiar (ver §7.4.3).
+
+#### 7.4.2 Por qué `Marcacion` lleva el nombre, y por qué el núcleo no lo mira
+
+*Resuelto en la revisión del 11-nov, al cerrar la Tarea 2.*
+
+El contrato original no llevaba nombre. Pero hoy el nombre hace tres trabajos en `extractor_hikvision.py`, y hay que decir qué pasa con cada uno:
+
+| Trabajo de hoy | Quién lo hace a partir de la Fase 2 |
+| --- | --- |
+| **Filtrar**: sin nombre no se guarda (salvo `include_all`) | **La taxonomía.** Hoy el nombre se borra precisamente en los eventos cuyo minor no es de autenticación, así que «tiene nombre» ya es un sinónimo imperfecto de «es autenticación válida». `tipo == autenticacion_valida` dice lo mismo, directamente y sin depender de la marca |
+| **Deduplicar** cuando no hay código de empleado | **La unicidad por `(dispositivo_id, codigo_en_equipo, fecha, hora)`** de la Fase 1b y la Tarea 8. El nombre sale del camino de identidad por diseño (§8.2) |
+| **Identificar** a la persona, por igualdad de cadenas | **`EmpleadoCredencial`** (§8.2). Es justamente lo que la Fase 1b viene a eliminar |
+
+Ninguno de los tres necesita el nombre. Pero hay un cuarto uso, que sí lo necesita y que el contrato sin nombre rompería: **la reconciliación humana de §8.3.** Pedirle a un administrador que asocie «el código 9999» a un empleado es mucho peor que mostrarle «el código 9999, al que el aparato llama *Ana Pérez*». Hikvision informa ese nombre; tirarlo degrada una pantalla que ya existe y funciona.
+
+**Decisión:** `Marcacion` gana `nombre_reportado`, **opcional** y con el mismo estatuto que `crudo`: **el núcleo nunca lo mira para decidir nada.** Solo se persiste y se muestra en «Marcas sin Empleado Asociado». Un adaptador cuyo aparato no lo informe —el `ATTLOG` de ZKTeco— lo deja en nulo, y la reconciliación sigue funcionando, solo con menos ayuda.
+
+La regla que impide que esto reabra la puerta de atrás: **ninguna consulta del núcleo filtra, agrupa ni une por `nombre_reportado`.** Si una lo hace, la identidad ha vuelto a resolverse por cadenas y el anti-objetivo está incumplido.
+
+#### 7.4.3 Qué pruebas de caracterización quedan autorizadas a cambiar
+
+La Fase 2 es «refactor sin cambio funcional» y el plan prohíbe tocar las pruebas de caracterización fuera de la Fase 1b. Las decisiones anteriores obligan a dos excepciones, y solo dos:
+
+| Prueba | Quién la cambia | Por qué |
+| --- | --- | --- |
+| `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida` | Tarea 11 | §7.4.1: la marca pasa a descarte informado |
+| `test_normalize_descarta_el_desfase_horario_y_guarda_la_hora_de_pared` | **Tarea 17**, no la 11 | La zona horaria es el objeto de esa tarea (§7.5) |
+
+**Todas las demás siguen pasando sin modificarse, y eso incluye las de `save_to_db`.** El contrato no lleva nombre, pero sí lo lleva la fila persistida: `nombre_reportado` alimenta `nombre_empleado` igual que hoy, así que el filtro, el dedup y el choque de restricción se comportan igual mientras la Fase 1b no los cambie a propósito.
+
+**El desfase horario no cambia en la Fase 2.** El adaptador construye `instante` con la zona que informa el aparato, pero quien parte ese instante en `fecha` y `hora` lo convierte antes a la zona de la sede. Con el Hikvision de REDIHOS —aparato en `-05:00`, sede en `America/Bogota`— el resultado es **idéntico al de hoy**, dígito a dígito. Los dos criterios solo divergen cuando el desfase del aparato no coincide con el de su sede, que es exactamente el caso que la Tarea 17 viene a detectar y avisar.
 
 ### 7.5 Hora y zona horaria
 

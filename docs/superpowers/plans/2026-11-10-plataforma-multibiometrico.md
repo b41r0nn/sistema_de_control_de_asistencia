@@ -96,7 +96,7 @@ Cinco modos de fallo que el diseño implica y que un usuario encontrará. Cada u
 | --- | --- |
 | `backend/models.py` | *(modificar)* `Sede`, `Dispositivo`, `EmpleadoCredencial`, `CatalogoModelo`; `dispositivo_id` en `RegistroAsistencia` |
 | `backend/adaptadores/__init__.py` | *(crear)* Registro de adaptadores por tipo |
-| `backend/adaptadores/base.py` | *(crear)* Contrato: `Marcacion`, `Capacidades`, `ResultadoPrueba`, `AdaptadorBase` |
+| `backend/adaptadores/base.py` | *(crear)* Contrato: `Marcacion`, `Descarte`, `ResultadoMarcaciones`, `Capacidades`, `ResultadoPrueba`, `AdaptadorBase` |
 | `backend/adaptadores/hikvision.py` | *(crear)* Adaptador ISAPI, movido desde `extractor_hikvision.py` |
 | `backend/dispositivo_service.py` | *(crear)* Alta, edición, baja y prueba de conexión |
 | `backend/identidad_service.py` | *(crear)* Resolución de credencial a empleado |
@@ -144,15 +144,15 @@ git commit -m "chore: punto de partida desde hikvision_extractor v1.6.3-docs"
 
 ### Tarea 2: Pruebas de caracterización del extractor Hikvision
 
-Fijan lo que el extractor hace **hoy**, para que el refactor de la Tarea 13 no pueda cambiarlo sin que se note.
+Fijan lo que el extractor hace **hoy**, para que el refactor de la Tarea 11 no pueda cambiarlo sin que se note.
 
 **Files:**
 - Create: `tests/test_caracterizacion_hikvision.py`
 - Create: `tests/fixtures/isapi_respuesta.json` (respuesta ISAPI real, anonimizada)
 
 **Interfaces:**
-- Consumes: `extractor_hikvision.normalize(e)`, `parse_events(raw_data, day)`, `save_to_db(db, new_events, include_all=False)`.
-- Produces: pruebas que las tareas 13 y 18 deben seguir pasando **sin modificarlas**.
+- Consumes: `extractor_hikvision.normalize(e)`, `parse_events(raw_data, day)`, `save_to_db(db, new_events, include_all=False)`, `fetch_range(start_iso, end_iso, ...)`, `fetch_day(day, ...)`, `main(start_str, end_str)`.
+- Produces: pruebas que las tareas 10 y 11 deben seguir pasando **sin modificarlas**, salvo las dos excepciones de §7.4.3 del diseño.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
@@ -383,7 +383,7 @@ Una restricción de unicidad no puede abarcar dos tablas, y `numero_serie` vive 
 - Test: `tests/test_identidad.py`
 
 **Interfaces:**
-- Produces: endpoint para asociar un código suelto a un empleado existente o crear uno nuevo.
+- Produces: endpoint para asociar un código suelto a un empleado existente o crear uno nuevo. La pantalla muestra el `nombre_reportado` que informó el aparato, cuando lo haya (§7.4.2): es lo que hace la asociación manual viable. **No se usa para adivinar ni proponer el empleado automáticamente** — la fusión sigue siendo un acto humano explícito.
 
 - [ ] **Step 1: Escribir la prueba que falla**
 
@@ -415,12 +415,20 @@ def test_asociar_codigo_suelto_incorpora_sus_marcas_al_calculo(db): ...
 
 **Interfaces:**
 - Produces:
-  - `Marcacion(codigo_en_equipo: str, instante: datetime, tipo: TipoMarcacion, crudo: str)` — `instante` **siempre con zona**.
+  - `Marcacion(codigo_en_equipo: str, instante: datetime, tipo: TipoMarcacion, crudo: str, nombre_reportado: str | None = None)` — `instante` **siempre con zona**; `nombre_reportado` es **solo diagnóstico y reconciliación** (§7.4.2 del diseño).
   - `TipoMarcacion` cerrado: `AUTENTICACION_VALIDA`, `AUTENTICACION_FALLIDA`, `EVENTO_SISTEMA`.
+  - `Descarte(crudo: str, motivo: str)` — evento que no se pudo convertir en `Marcacion` (§7.4.1 del diseño).
+  - `ResultadoMarcaciones(marcaciones: list[Marcacion], descartes: list[Descarte])` — lo que devuelve `traer_marcaciones`.
   - `Capacidades(probar_conexion: bool, listar_empleados: bool, traer_marcaciones: bool, recibir_empuje: bool)`.
   - `ResultadoPrueba(ok: bool, mensaje: str, detalles: dict)`.
-  - `AdaptadorBase` con `capacidades()`, `probar_conexion()`, `listar_empleados()`, `traer_marcaciones(desde, hasta)`.
+  - `AdaptadorBase` con `capacidades()`, `probar_conexion()`, `listar_empleados()`, `traer_marcaciones(desde, hasta) -> ResultadoMarcaciones`.
   - `registrar(tipo: str, clase)` y `obtener(tipo: str) -> type[AdaptadorBase]`.
+
+> **Dos choques resueltos antes de empezar** (§7.4.1, §7.4.2 y §7.4.3 del diseño), descubiertos al cerrar la Tarea 2:
+> 1. Una marca con hora ilegible **no se convierte en `Marcacion`**: va a `descartes` y se informa como la alerta de extracción incompleta. Deja de guardarse como fila con `fecha` NULL.
+> 2. `Marcacion` lleva `nombre_reportado` para que la reconciliación de §8.3 siga siendo usable. **Ninguna consulta del núcleo filtra, agrupa ni une por ese campo.**
+>
+> De todas las pruebas de caracterización, solo **dos** quedan autorizadas a cambiar, y una no es en esta fase: ver la tabla de §7.4.3.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
@@ -429,8 +437,14 @@ def test_marcacion_viaja_serializada_sin_perdida():
     m = Marcacion(...)
     assert Marcacion.desde_dict(m.a_dict()) == m
 
+def test_marcacion_sin_nombre_reportado_viaja_igual():
+    # el ATTLOG de ZKTeco no informa nombre: nombre_reportado es None
+    ...
+
 def test_adaptador_de_empuje_declara_que_no_sabe_listar_empleados(): ...
 def test_tipo_de_marcacion_no_admite_valores_fuera_de_la_taxonomia(): ...
+def test_instante_sin_zona_es_rechazado_por_el_contrato(): ...
+def test_evento_con_hora_ilegible_produce_descarte_con_motivo_no_marcacion(): ...
 ```
 
 - [ ] **Step 2: Ejecutar y comprobar el fallo**
@@ -462,11 +476,11 @@ def test_no_queda_ninguna_referencia_a_DEVICE_IP():
 - [ ] **Step 2: Ejecutar y comprobar el fallo**
 - [ ] **Step 3: Mover el código ISAPI detrás del contrato** — `EVENT_MAP` y `AUTH_MINORS` se traducen a `TipoMarcacion` **dentro del adaptador**; el núcleo nunca mira `crudo`
 - [ ] **Step 4: Borrar `backend/device_config.py` y limpiar `.env.example`**
-- [ ] **Step 5: Ejecutar la suite completa** — Expected: **las pruebas de caracterización pasan sin haberse modificado**
-- [ ] **Step 6: Verificar contra el Hikvision real de REDIHOS** — extracción de un día leyendo la configuración desde la base de datos
+- [ ] **Step 5: Ejecutar la suite completa** — Expected: **las pruebas de caracterización pasan sin haberse modificado**, con UNA excepción autorizada: `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida` pasa a exigir un descarte informado (§7.4.1). Anotar el cambio en el commit. **La prueba del desfase horario NO se toca aquí**: es de la Tarea 17
+- [ ] **Step 6: Verificar contra el Hikvision real de REDIHOS** — extracción de un día leyendo la configuración desde la base de datos. Comprobar que `fecha` y `hora` de las filas nuevas salen **idénticas** a las que producía el extractor viejo para ese mismo día: el aparato está en `-05:00` y la sede en `America/Bogota`, así que convertir a la zona de la sede no debe mover ni un dígito
 - [ ] **Step 7: Commit** — `refactor(extractor): mover Hikvision detras del contrato de adaptador`
 
-**Aceptación de la Fase 2:** Caracterización en verde sin tocarse. Cero referencias a `DEVICE_IP`/`DEVICE_USER`/`DEVICE_PASS`. Extracción real contra el Hikvision leyendo de base de datos. El contrato se serializa y deserializa sin pérdida.
+**Aceptación de la Fase 2:** Caracterización en verde, tocando solo la excepción de §7.4.3 y dejándolo justificado. Cero referencias a `DEVICE_IP`/`DEVICE_USER`/`DEVICE_PASS`. Extracción real contra el Hikvision leyendo de base de datos, con fecha y hora idénticas a las del extractor viejo. El contrato se serializa y deserializa sin pérdida, incluido `nombre_reportado` en nulo.
 
 ---
 
@@ -554,7 +568,7 @@ def test_diagnostico_nunca_contiene_la_password(db, client):
 - Test: `tests/test_extraccion_multidispositivo.py`
 
 **Interfaces:**
-- Produces: `extraer_todos(db, desde, hasta) -> ResumenExtraccion` con marcaciones guardadas y fallos por dispositivo.
+- Produces: `extraer_todos(db, desde, hasta) -> ResumenExtraccion` con marcaciones guardadas, fallos por dispositivo y **descartes por dispositivo** (§7.4.1: los eventos con hora ilegible se informan aquí, no se guardan como fila con fecha NULL).
 
 - [ ] **Step 1: Escribir la prueba que falla** — *cubre el Review Focus 4*
 
@@ -609,7 +623,8 @@ def test_reloj_desviado_genera_alerta_visible(db):
 - [ ] **Step 2: Ejecutar y comprobar el fallo**
 - [ ] **Step 3: Completar la zona desde la sede cuando el aparato no la reporte, y registrar alerta si la desviación supera 5 minutos**
 - [ ] **Step 4: Ejecutar y comprobar que pasa**
-- [ ] **Step 5: Commit** — `feat(adaptadores): zona horaria por sede y alerta de reloj desajustado`
+- [ ] **Step 5: Actualizar la segunda prueba de caracterización autorizada** — `test_normalize_descarta_el_desfase_horario_y_guarda_la_hora_de_pared` fija que hoy el desfase se ignora. Esta tarea es la que lo cambia a propósito (§7.4.3): dejar escrito en el commit por qué, y qué pasa ahora cuando el desfase del aparato no coincide con el de su sede
+- [ ] **Step 6: Commit** — `feat(adaptadores): zona horaria por sede y alerta de reloj desajustado`
 
 **Aceptación de la Fase 4:** Con tres dispositivos y uno apagado, la extracción termina, reporta el fallo y guarda lo de los otros dos. Un empleado que marca en dos sedes aparece bien y sin duplicar. Dos lectores en la misma puerta no se fusionan.
 

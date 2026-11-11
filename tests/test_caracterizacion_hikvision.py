@@ -28,34 +28,52 @@ inválida `2026-13-45T99:00:00`, el duplicado exacto y el par desconocido
 `(5,150)`. Cuando llegue la captura, lo honesto es partir el fixture en dos:
 la captura real para fijar la FORMA, y los casos límite sintéticos aparte.
 
-CHOQUES CONOCIDOS CON EL CONTRATO DE LA TAREA 10 — LEER ANTES DE LA FASE 2
-El plan exige que la Fase 2 pase estas pruebas SIN MODIFICARLAS, y autoriza
-solo a la Fase 1b a tocarlas. Hay tres puntos donde eso no se puede cumplir
-tal como está escrito, y que necesitan decisión ANTES de implementar la
-Tarea 10, no durante:
+CHOQUES CON EL CONTRATO DE LA TAREA 10 — YA RESUELTOS, LEER ANTES DE LA FASE 2
+Estas pruebas destaparon dos contradicciones entre lo que el extractor hace
+hoy y el contrato de adaptador de la Tarea 10. Están resueltas en el diseño
+(§7.4.1, §7.4.2 y §7.4.3) y reflejadas en el plan. Resumen:
 
-1. `Marcacion.instante` es un `datetime` obligatorio y CON zona. Dos pruebas
-   fijan lo contrario de hoy:
-   - `test_normalize_descarta_el_desfase_horario_y_guarda_la_hora_de_pared`
-     exige `tzinfo is None` (el desfase `-05:00` se ignora).
-   - `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida`
-     exige que una hora ilegible se guarde con fecha NULL; una marca así no
-     puede cruzar el contrato.
-   O la Tarea 11 preserva ambas conductas, o estas dos pruebas se declaran
-   excepciones autorizadas con la tarea que las cambia (la 17 para la zona).
+1. HORA ILEGIBLE. `Marcacion.instante` es obligatorio y con zona, así que una
+   marca con hora ilegible no puede cruzar el contrato. Hoy se guarda como
+   fila con `fecha` y `hora` NULL, que no sirve para nada: no se asigna a
+   ningún día, no sale en ningún informe, y ocupa un hueco en la restricción
+   de unicidad. Resuelto: pasa a ser un DESCARTE INFORMADO, por el mismo
+   canal que la alerta de extracción incompleta.
+   → `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida`
+     es una de las dos pruebas AUTORIZADAS a cambiar, y la cambia la Tarea 11.
 
-2. `Marcacion` no lleva NOMBRE: el contrato es
-   `(codigo_en_equipo, instante, tipo, crudo)`. Pero hoy el nombre decide qué
-   se guarda (`include_all`), es el respaldo de deduplicación cuando no hay
-   código, y es lo que choca con la restricción de unicidad. Toda la batería
-   de `save_to_db` depende de él. Las pruebas son fieles al código actual: lo
-   que destapan es un hueco del contrato que hay que resolver en la Tarea 10.
+2. EL NOMBRE. El contrato no llevaba nombre, pero hoy el nombre hace tres
+   trabajos: filtrar (sin nombre no se guarda), deduplicar cuando no hay
+   código, e identificar por igualdad de cadenas. Los tres pasan a otras
+   manos —la taxonomía, la unicidad de la Tarea 8 y `EmpleadoCredencial`—,
+   pero queda un cuarto uso que sí lo necesita: la reconciliación humana de
+   §8.3, donde mostrar «el código 9999, al que el aparato llama Ana Pérez»
+   es mucho mejor que mostrar solo el código. Resuelto: `Marcacion` gana
+   `nombre_reportado`, OPCIONAL y con el mismo estatuto que `crudo` — el
+   núcleo nunca lo mira para decidir nada, y ninguna consulta filtra, agrupa
+   ni une por él.
+   → Ninguna prueba de `save_to_db` cambia: `nombre_reportado` alimenta
+     `nombre_empleado` igual que hoy.
 
-3. El índice único emulado de
+3. EL DESFASE HORARIO NO CAMBIA EN LA FASE 2.
+   `test_normalize_descarta_el_desfase_horario_y_guarda_la_hora_de_pared` fija
+   que hoy el `-05:00` se ignora. El adaptador construirá un instante CON
+   zona, pero quien lo parte en `fecha` y `hora` lo convierte antes a la zona
+   de la sede; con el aparato en `-05:00` y la sede en `America/Bogota` el
+   resultado es idéntico, dígito a dígito. Los criterios solo divergen cuando
+   el desfase del aparato no coincide con el de su sede, que es el caso que la
+   Tarea 17 viene a detectar.
+   → Es la segunda prueba AUTORIZADA a cambiar, y la cambia la TAREA 17, no
+     la 11.
+
+4. El índice único emulado de
    `test_save_to_db_no_aborta_el_lote_ante_restriccion_de_unicidad` refleja la
    restricción de HOY. La Tarea 8 la cambia a
    `(dispositivo_id, empleado_id, fecha, hora)`, y esa prueba cambiará con
    ella. Es coherente con el plan, que autoriza a la Fase 1b a tocarlas.
+
+Fuera de los puntos 1, 3 y 4, NINGUNA otra prueba de este archivo está
+autorizada a cambiar en las fases 2, 3 y 4.
 """
 import json
 from datetime import date, time
