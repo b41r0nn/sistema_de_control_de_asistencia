@@ -39,6 +39,7 @@ from .auth import (
 )
 from . import config_service
 from . import catalogo_service
+from . import reconciliacion_service
 from . import config_correo_service
 from .scheduler import reschedule_report_jobs, scheduler as app_scheduler
 from .timezone import hoy_bogota, ahora_bogota
@@ -854,19 +855,55 @@ def get_registros_sin_asociar(
     db: Session = Depends(get_db),
     user: models.Usuario = Depends(require_perm("admin_empleados")),
 ):
-    """Retorna los nombres de empleados en las marcas que no existen en la tabla Empleados"""
-    nombres_empleados = db.query(models.Empleado.nombre).all()
-    nombres_registrados = [n[0] for n in nombres_empleados]
+    """Marcas cuyo código no tiene credencial conocida para su dispositivo.
 
-    query = db.query(
-        models.RegistroAsistencia.nombre_empleado,
-        models.RegistroAsistencia.empleado_id
-    ).filter(
-        ~models.RegistroAsistencia.nombre_empleado.in_(nombres_registrados)
-    ).distinct()
-    
-    resultados = query.all()
-    return [{"nombre": r[0], "employee_id": r[1]} for r in resultados]
+    El criterio cambió en la Fase 1b: antes se comparaban NOMBRES contra la
+    tabla de empleados, y el nombre lo pone el aparato, así que un acento
+    distinto convertía a un empleado bien dado de alta en «sin asociar».
+    Ahora se usa el mismo criterio que decide el cálculo —código sin
+    credencial—, así que esta lista es exactamente lo que se está quedando
+    fuera de los informes.
+    """
+    return reconciliacion_service.marcas_sin_credencial(db)
+
+
+class AsociarCodigoIn(BaseModel):
+    dispositivo_id: int
+    codigo: str
+    empleado_id: Optional[int] = None
+    nombre_nuevo: Optional[str] = None
+
+
+@app.post("/api/registros/asociar")
+def asociar_codigo_suelto(
+    datos: AsociarCodigoIn,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("admin_empleados")),
+):
+    """Liga un código suelto con una persona, existente o nueva.
+
+    La fusión es un acto humano explícito (§8.3): aquí no se adivina por
+    parecido de nombre. En cuanto la credencial existe, las marcas de ese
+    código ya cuentan en los informes, sin reprocesar nada, porque la
+    identidad se resuelve en tiempo de consulta.
+    """
+    try:
+        cred = reconciliacion_service.asociar_codigo(
+            db,
+            dispositivo_id=datos.dispositivo_id,
+            codigo=datos.codigo,
+            empleado_id=datos.empleado_id,
+            nombre_nuevo=datos.nombre_nuevo,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "credencial_id": cred.id,
+        "empleado_id": cred.empleado_id,
+        "empleado": cred.empleado.nombre,
+        "codigo": cred.codigo_en_equipo,
+        "dispositivo_id": cred.dispositivo_id,
+    }
 
 
 

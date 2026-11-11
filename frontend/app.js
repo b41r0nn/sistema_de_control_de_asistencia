@@ -1042,6 +1042,9 @@ async function guardarVigencia() {
     } catch(e) { showToast(`Error: ${e.message}`, 'error'); }
 }
 
+// Cada fila es un código sin credencial para su dispositivo: exactamente lo
+// que se está quedando fuera de los informes. La asociación es un acto
+// humano explícito, así que no se propone ningún empleado automáticamente.
 async function cargarMarcasSinAsociar() {
     if (!tienePermiso('admin_empleados')) return;
     const tbody = document.getElementById('tabla-sin-asociar');
@@ -1050,16 +1053,95 @@ async function cargarMarcasSinAsociar() {
         if (!res.ok) return;
         const data = await res.json();
         if (!data.length) {
-            tbody.innerHTML = '<tr><td colspan="2" class="text-center py-4 text-slate-500 text-xs">Todas las marcas tienen empleado asociado ✓</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-slate-500 text-xs">Todas las marcas tienen empleado asociado ✓</td></tr>';
             return;
         }
-        tbody.innerHTML = data.map(r => `
+
+        // Los empleados existentes, para el selector de cada fila.
+        let empleados = [];
+        try {
+            const resEmp = await apiFetch(`${API}/empleados`);
+            if (resEmp.ok) empleados = await resEmp.json();
+        } catch(e) { /* el selector queda vacío; siempre se puede crear uno nuevo */ }
+        const opciones = empleados
+            .map(e => `<option value="${e.id}">${escapeHtml(e.nombre)}</option>`)
+            .join('');
+
+        // El código y el nombre los pone el APARATO: son datos no confiables.
+        // Van en atributos `data-*` y no interpolados dentro de un `onclick`,
+        // porque ahí estarían dentro de un literal de JavaScript y `escapeHtml`
+        // -que escapa HTML- no protege ese contexto: una comilla en el código
+        // rompería la llamada.
+        tbody.innerHTML = data.map((r, i) => `
             <tr>
-                <td class="text-slate-300">${escapeHtml(r.nombre) || '—'}</td>
-                <td class="font-mono text-xs text-slate-400">${escapeHtml(r.employee_id) || '—'}</td>
+                <td class="font-mono text-xs text-slate-300">${r.codigo ? escapeHtml(r.codigo) : '—'}</td>
+                <td class="text-slate-300">${r.nombre_en_dispositivo ? escapeHtml(r.nombre_en_dispositivo) : '—'}</td>
+                <td class="text-xs text-slate-400">${r.dispositivo_id ?? '—'}</td>
+                <td class="text-xs text-slate-400">${r.marcas}</td>
+                <td class="text-xs text-slate-400">${r.ultima_marca ? escapeHtml(r.ultima_marca) : '—'}</td>
+                <td>
+                    <select id="asoc-emp-${i}" class="form-input text-xs py-1">
+                        <option value="">— elegir empleado —</option>
+                        ${opciones}
+                        <option value="__nuevo__">+ crear empleado nuevo</option>
+                    </select>
+                    <button class="btn-asociar text-xs text-[#34e59e] hover:text-[#6dd5fa] ml-2"
+                            data-fila="${i}"
+                            data-dispositivo="${r.dispositivo_id ?? ''}"
+                            data-codigo="${escapeHtml(r.codigo)}"
+                            data-nombre="${r.nombre_en_dispositivo ? escapeHtml(r.nombre_en_dispositivo) : ''}">
+                        Asociar
+                    </button>
+                </td>
             </tr>`).join('');
+
+        tbody.querySelectorAll('.btn-asociar').forEach(btn => {
+            btn.addEventListener('click', () => asociarCodigo(
+                btn.dataset.dispositivo,
+                btn.dataset.codigo,
+                btn.dataset.fila,
+                btn.dataset.nombre,
+            ));
+        });
     } catch(e) {
-        tbody.innerHTML = '<tr><td colspan="2" class="text-center py-4 text-red-400 text-xs">Error cargando datos</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-red-400 text-xs">Error cargando datos</td></tr>';
+    }
+}
+
+async function asociarCodigo(dispositivoId, codigo, fila, nombreEnDispositivo) {
+    const idDispositivo = parseInt(dispositivoId, 10);
+    if (!Number.isInteger(idDispositivo)) {
+        showToast('Esa marca no dice de qué dispositivo viene; no se puede asociar', 'error');
+        return;
+    }
+    const sel = document.getElementById(`asoc-emp-${fila}`);
+    const valor = sel ? sel.value : '';
+    if (!valor) {
+        showToast('Elegí un empleado, o "crear empleado nuevo"', 'error');
+        return;
+    }
+
+    const cuerpo = { dispositivo_id: idDispositivo, codigo: codigo };
+    if (valor === '__nuevo__') {
+        const nombre = prompt('Nombre del empleado nuevo:', nombreEnDispositivo || '');
+        if (!nombre || !nombre.trim()) return;
+        cuerpo.nombre_nuevo = nombre.trim();
+    } else {
+        cuerpo.empleado_id = parseInt(valor, 10);
+    }
+
+    try {
+        const res = await apiFetch(`${API}/registros/asociar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cuerpo),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'No se pudo asociar');
+        showToast(`Código ${codigo} asociado a ${data.empleado}`, 'success');
+        await cargarMarcasSinAsociar();
+    } catch(e) {
+        showToast(`Error: ${e.message}`, 'error');
     }
 }
 

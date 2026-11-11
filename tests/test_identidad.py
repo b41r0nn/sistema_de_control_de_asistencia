@@ -735,3 +735,313 @@ def test_el_downgrade_restaura_la_restriccion_vieja(base_con_empleados):
         eng.dispose()
     assert "uq_registro_empleado_fecha_hora" in actuales
     assert "uq_registro_dispositivo_empleado_fecha_hora" not in actuales
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Tarea 9: sincronización y reconciliación
+#
+# La fusión es un acto humano explícito (§8.3). Aquí no se adivina por
+# parecido de nombre: el nombre que informó el aparato se muestra para que
+# quien decide tenga con qué decidir, y nada más.
+# ═════════════════════════════════════════════════════════════════════════════
+
+from backend.reconciliacion_service import asociar_codigo, marcas_sin_credencial
+
+
+# ── La pantalla «Marcas sin Empleado Asociado» ───────────────────────────────
+
+def test_un_codigo_sin_credencial_aparece_para_reconciliar(db, dos_dispositivos):
+    """El criterio es el MISMO que decide el cálculo: código sin credencial.
+    Así la pantalla muestra, por construcción, todo lo que se está quedando
+    fuera de los informes y nada más."""
+    a, _ = dos_dispositivos
+    lunes = date(2026, 10, 13)
+    _marca(db, a, "9999", "Fulano Desconocido", lunes, time(8, 0))
+    _marca(db, a, "9999", "Fulano Desconocido", lunes, time(17, 0))
+
+    pendientes = marcas_sin_credencial(db)
+
+    mio = [p for p in pendientes if p["codigo"] == "9999"]
+    assert len(mio) == 1
+    assert mio[0]["dispositivo_id"] == a.id
+    assert mio[0]["nombre_en_dispositivo"] == "Fulano Desconocido"
+    # Agrupado: dos marcas del mismo código son UNA fila que hay que
+    # reconciliar, no dos tareas.
+    assert mio[0]["marcas"] == 2
+    assert mio[0]["ultima_marca"] == "2026-10-13"
+
+
+def test_un_codigo_con_credencial_no_aparece(db, dos_dispositivos):
+    a, _ = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana")
+    db.add(ana)
+    db.commit()
+    _credencial(db, ana, a, "1001")
+    _marca(db, a, "1001", "Pérez, Ana", date(2026, 10, 13), time(8, 0))
+
+    assert [p for p in marcas_sin_credencial(db) if p["codigo"] == "1001"] == []
+
+
+def test_el_nombre_distinto_en_el_aparato_ya_no_marca_a_nadie_como_sin_asociar(
+        db, dos_dispositivos):
+    """La mejora concreta sobre la pantalla anterior, que comparaba NOMBRES.
+
+    El aparato llama «ANA PEREZ» a quien en la tabla es «Pérez, Ana». Antes
+    eso la mostraba como sin asociar aunque estuviera perfectamente dada de
+    alta, y el administrador no tenía nada que arreglar. Ahora lo que manda es
+    la credencial."""
+    a, _ = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana")
+    db.add(ana)
+    db.commit()
+    _credencial(db, ana, a, "1001")
+    _marca(db, a, "1001", "ANA PEREZ", date(2026, 10, 13), time(8, 0))
+
+    assert [p for p in marcas_sin_credencial(db) if p["codigo"] == "1001"] == []
+
+
+def test_el_mismo_codigo_en_dos_aparatos_son_dos_pendientes_distintos(db, dos_dispositivos):
+    """Sin separar por dispositivo, un solo «1001 sin asociar» esconde que hay
+    dos personas distintas que reconciliar, y asociarlo una vez dejaría la
+    otra fuera de los informes para siempre."""
+    a, b = dos_dispositivos
+    lunes = date(2026, 10, 13)
+    _marca(db, a, "1001", "Uno", lunes, time(8, 0))
+    _marca(db, b, "1001", "Otro", lunes, time(8, 0))
+
+    pendientes = [p for p in marcas_sin_credencial(db) if p["codigo"] == "1001"]
+
+    assert {p["dispositivo_id"] for p in pendientes} == {a.id, b.id}
+
+
+def test_una_marca_sin_codigo_no_es_reconciliable(db, dos_dispositivos):
+    """Sin código no hay credencial que crear: no se puede asociar a nadie, y
+    mostrarla solo daría trabajo imposible."""
+    a, _ = dos_dispositivos
+    _marca(db, a, None, "Sin Codigo", date(2026, 10, 13), time(8, 0))
+
+    assert [p for p in marcas_sin_credencial(db) if p["codigo"] is None] == []
+
+
+# ── Asociar ──────────────────────────────────────────────────────────────────
+
+def test_asociar_codigo_suelto_incorpora_sus_marcas_al_calculo(db, turno_muestra,
+                                                               dos_dispositivos):
+    """Criterio de aceptación de la Tarea 9, de punta a punta.
+
+    Antes de asociar, la marca no cuenta como tardanza. Después, sí — y sin
+    reprocesar nada, porque la identidad se resuelve en tiempo de consulta.
+    Esa es la ventaja de no haber escrito el empleado resuelto en cada
+    registro."""
+    from backend.report_service import calcular_tardanzas_dia
+
+    a, _ = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana", turno_id=turno_muestra.id, activo=True)
+    db.add(ana)
+    db.commit()
+
+    lunes = date(2026, 10, 13)
+    _marca(db, a, "1001", "ANA PEREZ", lunes, time(8, 15))
+
+    assert calcular_tardanzas_dia(db, lunes) == []
+
+    asociar_codigo(db, dispositivo_id=a.id, codigo="1001", empleado_id=ana.id)
+
+    tardanzas = calcular_tardanzas_dia(db, lunes)
+    assert len(tardanzas) == 1
+    assert tardanzas[0]["nombre"] == "Pérez, Ana"
+    assert tardanzas[0]["tardanza_mins"] == 5
+    # Y deja de estar pendiente.
+    assert [p for p in marcas_sin_credencial(db) if p["codigo"] == "1001"] == []
+
+
+def test_asociar_creando_un_empleado_nuevo(db, dos_dispositivos):
+    """El otro camino: el código es de alguien que no está dado de alta. Se
+    crea la persona y su credencial en un paso."""
+    a, _ = dos_dispositivos
+    _marca(db, a, "5555", "Nuevo Ingreso", date(2026, 10, 13), time(8, 0))
+
+    cred = asociar_codigo(db, dispositivo_id=a.id, codigo="5555",
+                          nombre_nuevo="Ramírez, Sofía")
+
+    assert cred.empleado.nombre == "Ramírez, Sofía"
+    assert cred.empleado.activo is True
+    assert cred.codigo_en_equipo == "5555"
+
+
+def test_asociar_exige_saber_de_que_dispositivo_viene(db, dos_dispositivos):
+    """Sin dispositivo no se puede crear la credencial, porque el mismo código
+    puede ser de dos personas en aparatos distintos."""
+    ana = Empleado(nombre="Pérez, Ana")
+    db.add(ana)
+    db.commit()
+
+    with pytest.raises(ValueError, match="dispositivo"):
+        asociar_codigo(db, dispositivo_id=None, codigo="1001", empleado_id=ana.id)
+
+
+def test_asociar_rechaza_un_codigo_ya_asociado(db, dos_dispositivos):
+    """Reasociar en silencio movería marcas de una persona a otra sin que
+    nadie lo viera. Se falla en voz alta y el administrador decide."""
+    a, _ = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana")
+    luis = Empleado(nombre="Gómez, Luis")
+    db.add_all([ana, luis])
+    db.commit()
+    asociar_codigo(db, dispositivo_id=a.id, codigo="1001", empleado_id=ana.id)
+
+    with pytest.raises(ValueError, match="ya está asociado"):
+        asociar_codigo(db, dispositivo_id=a.id, codigo="1001", empleado_id=luis.id)
+
+
+def test_asociar_exige_un_empleado_o_un_nombre_pero_no_ambos(db, dos_dispositivos):
+    a, _ = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana")
+    db.add(ana)
+    db.commit()
+
+    with pytest.raises(ValueError):
+        asociar_codigo(db, dispositivo_id=a.id, codigo="1001")
+    with pytest.raises(ValueError):
+        asociar_codigo(db, dispositivo_id=a.id, codigo="1001",
+                       empleado_id=ana.id, nombre_nuevo="Otro")
+
+
+def test_asociar_el_mismo_codigo_en_dos_aparatos_a_dos_personas(db, dos_dispositivos):
+    """Lo que la unicidad por (dispositivo, código) permite y la vieja por
+    código habría impedido."""
+    a, b = dos_dispositivos
+    ana = Empleado(nombre="Pérez, Ana")
+    luis = Empleado(nombre="Gómez, Luis")
+    db.add_all([ana, luis])
+    db.commit()
+
+    asociar_codigo(db, dispositivo_id=a.id, codigo="1001", empleado_id=ana.id)
+    asociar_codigo(db, dispositivo_id=b.id, codigo="1001", empleado_id=luis.id)
+
+    assert resolver_empleado(db, a.id, "1001").nombre == "Pérez, Ana"
+    assert resolver_empleado(db, b.id, "1001").nombre == "Gómez, Luis"
+
+
+# ── sync_empleados ───────────────────────────────────────────────────────────
+
+def _usuarios_del_aparato(monkeypatch, usuarios):
+    """Sustituye la descarga ISAPI: aquí se prueba la lógica de identidad, no
+    la red, que está caracterizada aparte."""
+    import backend.sync_empleados as se
+    monkeypatch.setattr(se, "fetch_all_user_info", lambda cb=None: usuarios)
+
+
+def test_sync_crea_el_empleado_y_su_credencial(db, sede, monkeypatch):
+    """Sincronizar ya no es solo crear empleados: es crear la credencial que
+    liga a cada persona con el equipo donde se enroló. Sin ella, el empleado
+    existe y sus marcas no resuelven."""
+    from backend.sync_empleados import sync_empleados
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-SYNC")
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+
+    res = sync_empleados(db, dispositivo_id=d.id)
+
+    assert res["creados"] == 1
+    assert res["credenciales_creadas"] == 1
+    assert resolver_empleado(db, d.id, "1001").nombre == "Pérez, Ana"
+
+
+def test_sync_no_duplica_a_quien_ya_existia_antes_de_esta_fase(db, sede, monkeypatch):
+    """El camino que evita partir un histórico en dos.
+
+    Hay empleados dados de alta antes de la Fase 1b, con su código en
+    `employee_id` y sin credencial. Sincronizar les cuelga la credencial a
+    ELLOS en vez de crear una segunda persona con el mismo nombre."""
+    from backend.sync_empleados import sync_empleados
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-SYNC")
+    antiguo = Empleado(employee_id="1001", nombre="Pérez, Ana",
+                       departamento="Sistemas", activo=True)
+    db.add(antiguo)
+    db.commit()
+
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    res = sync_empleados(db, dispositivo_id=d.id)
+
+    assert res["creados"] == 0
+    assert res["credenciales_creadas"] == 1
+    assert db.query(Empleado).filter_by(nombre="Pérez, Ana").count() == 1
+    # Y conserva lo que ya tenía configurado.
+    assert resolver_empleado(db, d.id, "1001").departamento == "Sistemas"
+
+
+def test_sync_es_idempotente(db, sede, monkeypatch):
+    """Se ejecuta a mano desde la interfaz, y a veces dos veces seguidas."""
+    from backend.sync_empleados import sync_empleados
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-SYNC")
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+
+    sync_empleados(db, dispositivo_id=d.id)
+    res = sync_empleados(db, dispositivo_id=d.id)
+
+    assert res["creados"] == 0
+    assert res["credenciales_creadas"] == 0
+    assert db.query(EmpleadoCredencial).filter_by(dispositivo_id=d.id).count() == 1
+
+
+def test_sync_actualiza_el_nombre_sin_crear_nada(db, sede, monkeypatch):
+    """Conducta heredada que se conserva: si el nombre cambió en el aparato,
+    se actualiza. Nunca elimina."""
+    from backend.sync_empleados import sync_empleados
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-SYNC")
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    sync_empleados(db, dispositivo_id=d.id)
+
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez Ruiz, Ana"}])
+    res = sync_empleados(db, dispositivo_id=d.id)
+
+    assert res["actualizados"] == 1
+    assert res["creados"] == 0
+    assert resolver_empleado(db, d.id, "1001").nombre == "Pérez Ruiz, Ana"
+
+
+def test_sync_sin_dispositivo_usa_el_unico_activo(db, sede, monkeypatch):
+    """Comodidad para la instalación de hoy, que tiene un solo aparato: el
+    endpoint heredado sigue funcionando sin cambios."""
+    from backend.sync_empleados import sync_empleados
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-SYNC")
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+
+    res = sync_empleados(db)
+
+    assert res["dispositivo_id"] == d.id
+
+
+def test_sync_con_varios_dispositivos_exige_elegir(db, sede, monkeypatch):
+    """Y aquí no se adivina. Colgar las credenciales del aparato equivocado
+    las haría irresolubles, y la persona desaparecería de los informes sin
+    que nada fallara. Se falla en voz alta."""
+    from backend.sync_empleados import sync_empleados
+
+    registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1", numero_serie="SN-A")
+    registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.2", numero_serie="SN-B")
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+
+    with pytest.raises(ValueError, match="varios dispositivos"):
+        sync_empleados(db)
+
+
+def test_sync_sin_ningun_dispositivo_lo_dice_claro(db, monkeypatch):
+    """Una instalación nueva que sincroniza antes de dar de alta su aparato
+    tiene que recibir una instrucción, no un fallo opaco."""
+    from backend.sync_empleados import sync_empleados
+
+    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+
+    with pytest.raises(ValueError, match="Dá de alta"):
+        sync_empleados(db)

@@ -845,11 +845,11 @@
                     <h3 class="text-sm font-semibold text-amber-400">Marcas sin Empleado Asociado</h3>
                     <button onclick="cargarMarcasSinAsociar()" class="text-xs text-[#34e59e] hover:text-[#6dd5fa]">↻ Actualizar</button>
                 </div>
-                <p class="text-xs text-slate-400 mb-4">Estas marcas provienen del biométrico pero el nombre aún no coincide con ningún Empleado sincronizado. Si el empleado existe en el dispositivo, pulsa "Sincronizar con dispositivo".</p>
-                <div class="overflow-auto max-h-48 custom-scroll">
+                <p class="text-xs text-slate-400 mb-4">Estas marcas vienen de un biométrico con un código que no está asociado a ningún empleado, así que <strong class="text-amber-400">no cuentan en los informes</strong>. Asociá cada código a la persona que corresponda, o creála. El mismo código en dos aparatos distintos puede ser de dos personas, por eso cada fila indica su dispositivo.</p>
+                <div class="overflow-auto max-h-64 custom-scroll">
                     <table class="data-table">
-                        <thead><tr><th>Nombre en Biométrico</th><th>ID en Biométrico</th></tr></thead>
-                        <tbody id="tabla-sin-asociar"><tr><td colspan="2" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
+                        <thead><tr><th>Código</th><th>Nombre en Biométrico</th><th>Dispositivo</th><th>Marcas</th><th>Última</th><th>Asociar a</th></tr></thead>
+                        <tbody id="tabla-sin-asociar"><tr><td colspan="6" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
                     </table>
                 </div>
             </div>
