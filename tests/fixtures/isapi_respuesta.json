@@ -1,0 +1,137 @@
+{
+  "_nota": [
+    "FIXTURE SINTETICO. No es una captura del biometrico de REDIHOS: no hubo acceso al aparato al escribir la Tarea 2.",
+    "Su forma se deriva del codigo que lo consume (extractor_hikvision.fetch_range lee AcsEvent.InfoList y",
+    "AcsEvent.totalMatches; normalize lee major, minor, time, name y employeeNoString) y de tests/test_extractor.py.",
+    "Los demas campos de cada evento imitan los que publica ISAPI /AccessControl/AcsEvent y el codigo los ignora.",
+    "DEBE sustituirse por una respuesta real anonimizada (nombres y codigos inventados) en cuanto haya acceso al aparato,",
+    "conservando estos nueve casos: tres autenticaciones validas (minor 38, 75 y 104), una fallida con nombre (39),",
+    "un evento de sistema sin nombre (21), un par desconocido (5,150), una marca de tiempo invalida, un duplicado",
+    "exacto y una autenticacion sin employeeNoString. Todos los nombres y codigos son inventados.",
+    "Supuesto sobre la forma real: ISAPI entrega `time` en ISO 8601 con desfase explicito (ej. -05:00) y",
+    "major/minor como numeros. Si la captura real difiere, ajustar primero el fixture y despues revisar que pruebas cambian."
+  ],
+  "AcsEvent": {
+    "searchID": "0f5a3b2c-7d1e-4e8a-9c6b-1a2b3c4d5e6f",
+    "responseStatusStrg": "OK",
+    "numOfMatches": 9,
+    "totalMatches": 9,
+    "InfoList": [
+      {
+        "major": 5,
+        "minor": 38,
+        "time": "2026-10-13T07:52:10-05:00",
+        "name": "Ana Ejemplo Uno",
+        "employeeNoString": "1001",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 101,
+        "userType": "normal",
+        "currentVerifyMode": "fp",
+        "attendanceStatus": "undefined",
+        "mask": "unknown",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 75,
+        "time": "2026-10-13T07:58:41-05:00",
+        "name": "Bruno Ejemplo Dos",
+        "employeeNoString": "1002",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 102,
+        "userType": "normal",
+        "currentVerifyMode": "face",
+        "attendanceStatus": "undefined",
+        "mask": "no",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 104,
+        "time": "2026-10-13T08:03:05-05:00",
+        "name": "Carla Ejemplo Tres",
+        "employeeNoString": "1003",
+        "cardNo": "0000000000",
+        "cardType": 1,
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 103,
+        "userType": "normal",
+        "currentVerifyMode": "card",
+        "attendanceStatus": "undefined",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 39,
+        "time": "2026-10-13T08:04:30-05:00",
+        "name": "Ana Ejemplo Uno",
+        "employeeNoString": "1001",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 104,
+        "userType": "normal",
+        "currentVerifyMode": "fp",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 21,
+        "time": "2026-10-13T08:04:33-05:00",
+        "doorNo": 1,
+        "serialNo": 105,
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 150,
+        "time": "2026-10-13T08:05:00-05:00",
+        "doorNo": 1,
+        "serialNo": 106,
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 38,
+        "time": "2026-13-45T99:00:00",
+        "name": "Elena Ejemplo Cinco",
+        "employeeNoString": "1005",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 107,
+        "userType": "normal",
+        "currentVerifyMode": "fp",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 38,
+        "time": "2026-10-13T07:52:10-05:00",
+        "name": "Ana Ejemplo Uno",
+        "employeeNoString": "1001",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 101,
+        "userType": "normal",
+        "currentVerifyMode": "fp",
+        "attendanceStatus": "undefined",
+        "mask": "unknown",
+        "type": 0
+      },
+      {
+        "major": 5,
+        "minor": 75,
+        "time": "2026-10-13T08:11:47-05:00",
+        "name": "Dora Ejemplo Cuatro",
+        "cardReaderNo": 1,
+        "doorNo": 1,
+        "serialNo": 108,
+        "userType": "visitor",
+        "currentVerifyMode": "face",
+        "type": 0
+      }
+    ]
+  }
+}
