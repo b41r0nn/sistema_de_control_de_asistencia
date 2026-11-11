@@ -536,3 +536,202 @@ def test_el_informe_ignora_las_marcas_de_codigos_desconocidos(db, turno_muestra,
     assert _nombres_en_el_excel(contenido, "Pérez, Ana") == 1
     assert _nombres_en_el_excel(contenido, "Intruso") == 0
     assert db.query(RegistroAsistencia).filter_by(empleado_id="9999").count() == 1
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Tarea 8: unicidad anclada al número de serie
+#
+# Una restricción de unicidad no puede abarcar dos tablas, y `numero_serie`
+# vive en `dispositivos`. El anclaje se consigue haciendo que
+# `dispositivo_id` sea ESTABLE: reutilizar la fila por serie y no borrar
+# nunca físicamente.
+# ═════════════════════════════════════════════════════════════════════════════
+
+from backend.dispositivo_service import (
+    desactivar_dispositivo, dispositivos_activos, registrar_dispositivo,
+)
+
+
+def test_dar_de_alta_una_serie_ya_conocida_reutiliza_la_fila(db, sede):
+    """La regla que sostiene todo lo demás. Si al recrear un dispositivo
+    naciera una fila nueva, la siguiente extracción bajaría otra vez su
+    histórico con otro `dispositivo_id` y la restricción no lo reconocería
+    como duplicado: marcas dobles en los informes y en la nómina."""
+    primero, reutilizado = registrar_dispositivo(
+        db, sede.id, "hikvision", "10.0.0.1", numero_serie="SN-001")
+    assert reutilizado is False
+
+    segundo, reutilizado = registrar_dispositivo(
+        db, sede.id, "hikvision", "10.0.0.9", numero_serie="SN-001")
+
+    assert reutilizado is True
+    assert segundo.id == primero.id
+    assert segundo.direccion == "10.0.0.9"      # se actualiza lo que cambió
+    assert db.query(Dispositivo).filter_by(numero_serie="SN-001").count() == 1
+
+
+def test_volver_a_dar_de_alta_un_dispositivo_dado_de_baja_lo_reactiva(db, sede):
+    """Dar de baja y volver a dar de alta es el camino por el que un
+    administrador «recrea» un aparato. Tiene que devolver la MISMA fila,
+    activa."""
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-001")
+    desactivar_dispositivo(db, d.id)
+    assert d.activo is False
+
+    otra_vez, reutilizado = registrar_dispositivo(
+        db, sede.id, "hikvision", "10.0.0.1", numero_serie="SN-001")
+
+    assert reutilizado is True
+    assert otra_vez.id == d.id
+    assert otra_vez.activo is True
+
+
+def test_un_alta_sin_serie_siempre_crea_fila_nueva(db, sede):
+    """La serie se conoce al hablar con el aparato, no al teclear su IP. Dos
+    altas sin serie son dos aparatos distintos todavía sin identificar;
+    fusionarlos por IP o por nombre sería adivinar."""
+    a, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1")
+    b, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.2")
+
+    assert a.id != b.id
+
+
+def test_la_baja_es_logica_y_conserva_el_historico(db, sede):
+    """*Cubre el Review Focus 3, mitad del borrado.*
+
+    Nunca se borra físicamente: los registros referencian el dispositivo.
+    Borrar la fila dejaría el histórico huérfano o haría fallar la clave
+    ajena."""
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-001")
+    _marca(db, d, "1001", "Pérez, Ana", date(2026, 10, 13), time(8, 15))
+
+    desactivar_dispositivo(db, d.id)
+
+    assert db.get(Dispositivo, d.id) is not None
+    assert db.get(Dispositivo, d.id).activo is False
+    assert db.query(RegistroAsistencia).filter_by(dispositivo_id=d.id).count() == 1
+
+
+def test_la_extraccion_solo_recorre_los_dispositivos_activos(db, sede):
+    """Lo que consume la orquestación de la Tarea 15: un aparato dado de baja
+    no se consulta, pero su histórico sigue atribuido."""
+    activo, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                      numero_serie="SN-A")
+    inactivo, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.2",
+                                        numero_serie="SN-B")
+    desactivar_dispositivo(db, inactivo.id)
+
+    assert [d.id for d in dispositivos_activos(db)] == [activo.id]
+
+
+def test_reutilizar_la_fila_conserva_la_password_si_no_se_envia(db, sede):
+    """Editar la dirección de un aparato no puede borrarle la contraseña: el
+    administrador no la reescribe cada vez, igual que ya ocurre con la
+    configuración de correo."""
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 usuario="admin", password="secreta123",
+                                 numero_serie="SN-001")
+
+    registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.9",
+                          usuario="admin", numero_serie="SN-001")
+
+    assert d.password == "secreta123"
+
+
+def test_borrar_y_recrear_dispositivo_no_duplica_historico(db, sede):
+    """*Cubre el Review Focus 3.*
+
+    El criterio de aceptación de la Tarea 8, de punta a punta: extraer, dar
+    de baja el dispositivo, recrearlo con la MISMA serie y reextraer el mismo
+    día no puede duplicar nada.
+
+    La deduplicación de `save_to_db` busca por (código, fecha, hora), así que
+    lo que hace que funcione es que `dispositivo_id` siga siendo el mismo. Si
+    la recreación hubiera generado una fila nueva, estas marcas serían de
+    «otro» aparato y entrarían por segunda vez."""
+    from extractor_hikvision import save_to_db
+
+    d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
+                                 numero_serie="SN-001")
+    lote = [{
+        "Card Holder": "Pérez, Ana", "Employee ID": "1001",
+        "Event Date": date(2026, 10, 13), "Event Time": time(8, 15),
+        "Event Type": "Fingerprint Recognition Passed",
+        "Raw Time": "2026-10-13T08:15:00-05:00",
+    }]
+    assert save_to_db(db, lote) == 1
+    n_original = db.query(RegistroAsistencia).count()
+
+    desactivar_dispositivo(db, d.id)
+    recreado, reutilizado = registrar_dispositivo(
+        db, sede.id, "hikvision", "10.0.0.1", numero_serie="SN-001")
+    assert reutilizado is True
+    assert recreado.id == d.id
+
+    # Reextraer el mismo día: no debe entrar ninguna marca nueva.
+    assert save_to_db(db, lote) == 0
+    assert db.query(RegistroAsistencia).count() == n_original
+
+
+# ── La migración de la restricción ───────────────────────────────────────────
+
+def test_la_migracion_cambia_la_restriccion_de_unicidad(base_con_empleados):
+    """La restricción pasa a incluir el dispositivo. La vieja impediría
+    guardar la marca legítima de una segunda persona que comparte código en
+    otro aparato: descartaría asistencia real por una colisión ajena."""
+    from sqlalchemy import create_engine, inspect
+
+    url, cfg = base_con_empleados
+    eng = create_engine(url)
+    try:
+        previas = {c["name"] for c in inspect(eng).get_unique_constraints("registros_asistencia")}
+        assert "uq_registro_empleado_fecha_hora" in previas
+    finally:
+        eng.dispose()
+
+    command.upgrade(cfg, "head")
+
+    eng = create_engine(url)
+    try:
+        insp = inspect(eng)
+        actuales = {c["name"]: c["column_names"]
+                    for c in insp.get_unique_constraints("registros_asistencia")}
+    finally:
+        eng.dispose()
+
+    assert "uq_registro_empleado_fecha_hora" not in actuales
+    assert set(actuales["uq_registro_dispositivo_empleado_fecha_hora"]) == {
+        "dispositivo_id", "empleado_id", "fecha", "hora"}
+
+
+def test_la_migracion_de_la_restriccion_no_pierde_registros(base_con_empleados):
+    """Lleva un DELETE de deduplicación, así que hay que demostrar que no se
+    come nada legítimo: la restricción vieja era más estricta, de modo que una
+    base ya migrada no tiene duplicados que la nueva rechace."""
+    url, cfg = base_con_empleados
+    antes = uno(url, "SELECT COUNT(*) FROM registros_asistencia")
+
+    command.upgrade(cfg, "head")
+
+    assert uno(url, "SELECT COUNT(*) FROM registros_asistencia") == antes
+
+
+def test_el_downgrade_restaura_la_restriccion_vieja(base_con_empleados):
+    """La vuelta atrás tiene que dejar la base como estaba, para que una
+    instalación que revierta siga funcionando."""
+    from sqlalchemy import create_engine, inspect
+
+    url, cfg = base_con_empleados
+    command.upgrade(cfg, "head")
+
+    command.downgrade(cfg, "d4e5f6a7b8c9")
+
+    eng = create_engine(url)
+    try:
+        actuales = {c["name"] for c in inspect(eng).get_unique_constraints("registros_asistencia")}
+    finally:
+        eng.dispose()
+    assert "uq_registro_empleado_fecha_hora" in actuales
+    assert "uq_registro_dispositivo_empleado_fecha_hora" not in actuales

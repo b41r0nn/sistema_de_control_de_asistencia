@@ -32,6 +32,10 @@ REVISION_PREVIA = "c9d1e2f3a4b5"
 
 # El esquema de `registros_asistencia` TAL COMO ESTÁ HOY, antes de las
 # migraciones de esta plataforma.
+# Incluye la restricción de unicidad que `b7c4e19a2f30` creó en producción.
+# Está aquí aunque `models.py` NO la declare —una divergencia heredada entre
+# el modelo y la base— porque la Tarea 8 la sustituye, y una prueba que la
+# sustituyera sobre una tabla que no la tiene no probaría nada.
 TABLA_REGISTROS = """
 CREATE TABLE registros_asistencia (
     id              INTEGER NOT NULL PRIMARY KEY,
@@ -40,7 +44,8 @@ CREATE TABLE registros_asistencia (
     fecha           DATE,
     hora            TIME,
     tipo_evento     VARCHAR,
-    evento_raw      VARCHAR
+    evento_raw      VARCHAR,
+    CONSTRAINT uq_registro_empleado_fecha_hora UNIQUE (empleado_id, fecha, hora)
 );
 """
 
