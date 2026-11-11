@@ -12,7 +12,7 @@ verificadas como si lo estuvieran»).
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from backend.models import Sede, CatalogoModelo
+from backend.models import Sede, CatalogoModelo, Dispositivo
 from backend.catalogo_service import (
     CATALOGO_MODELOS,
     ESTADOS_COMPATIBILIDAD,
@@ -169,3 +169,240 @@ def test_init_catalogo_no_pisa_un_estado_observado_a_mano(db):
     init_catalogo(db)
 
     assert db.query(CatalogoModelo).filter_by(tipo="dahua").one().estado == "en_pruebas"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Dispositivo (Tarea 4)
+#
+# Es la tarea que toca secretos. El Review Focus 5 del plan dice que la
+# contraseña del dispositivo no debe aparecer NUNCA: ni en la base de datos,
+# ni al serializar el modelo, ni en un log, ni en el informe de diagnóstico.
+# Las dos últimas vías son de la Tarea 13; aquí se cierran las dos primeras.
+# ═════════════════════════════════════════════════════════════════════════════
+
+@pytest.fixture
+def sede(db):
+    s = Sede(nombre="Principal")
+    db.add(s)
+    db.commit()
+    return s
+
+
+def _dispositivo(sede, **kw):
+    datos = dict(sede_id=sede.id, tipo="hikvision", direccion="10.0.0.1",
+                 usuario="admin")
+    datos.update(kw)
+    return Dispositivo(**datos)
+
+
+# ── La contraseña ────────────────────────────────────────────────────────────
+
+def test_password_no_se_guarda_en_claro(db, sede):
+    """*Cubre el Review Focus 5.*
+
+    La propiedad `password` cifra al asignar y descifra al leer, reutilizando
+    el `crypto_service` que ya existe. Lo que queda en la columna es un token
+    Fernet, no la contraseña."""
+    d = _dispositivo(sede)
+    d.password = "secreta123"
+    db.add(d)
+    db.commit()
+
+    assert d.password_cifrada != "secreta123"
+    assert "secreta123" not in str(d.password_cifrada)
+    assert d.password == "secreta123"
+
+
+def test_password_sigue_cifrada_al_releerla_de_la_base(db, sede):
+    """La vuelta completa: lo que se guardó se puede descifrar en otra sesión,
+    y la fila cruda de la base NO contiene la contraseña. Sin esto, el cifrado
+    podría estar ocurriendo solo en memoria."""
+    from sqlalchemy import text
+
+    d = _dispositivo(sede)
+    d.password = "secreta123"
+    db.add(d)
+    db.commit()
+    disp_id = d.id
+    db.expunge_all()
+
+    fila = db.execute(
+        text("SELECT password_cifrada FROM dispositivos WHERE id = :i"),
+        {"i": disp_id},
+    ).scalar_one()
+    assert "secreta123" not in fila
+
+    reciente = db.get(Dispositivo, disp_id)
+    assert reciente.password == "secreta123"
+
+
+def test_la_password_en_claro_no_aparece_en_ninguna_representacion(db, sede):
+    """*Cubre el Review Focus 5.*
+
+    Esta es la prueba sutil, y la que el plan pide bajo el nombre de
+    «serializar». Las vías reales por las que una credencial se escapa no son
+    la columna, que ya está cifrada: son `repr()` —que acaba en los logs y en
+    cada traceback—, `str()`, y el `__dict__` de la instancia, que es lo que
+    recorre cualquier serializador ingenuo."""
+    d = _dispositivo(sede)
+    d.password = "secretisima"
+    db.add(d)
+    db.commit()
+
+    assert "secretisima" not in repr(d)
+    assert "secretisima" not in str(d)
+    for valor in vars(d).values():
+        assert "secretisima" not in str(valor)
+
+
+def test_el_repr_identifica_el_dispositivo_sin_filtrar_nada(db, sede):
+    """El `repr` tiene que servir para depurar —si no, nadie lo usa y se
+    inventan logs peores— pero solo con lo que no es secreto."""
+    d = _dispositivo(sede, numero_serie="SN-001")
+    d.password = "secretisima"
+    db.add(d)
+    db.commit()
+
+    texto = repr(d)
+    assert "hikvision" in texto
+    assert "10.0.0.1" in texto
+    assert "SN-001" in texto
+    assert "secretisima" not in texto
+    # Tampoco el token cifrado: no es secreto, pero ensucia el log y no
+    # aporta nada a quien depura.
+    assert str(d.password_cifrada) not in texto
+
+
+def test_un_dispositivo_sin_password_es_valido(db, sede):
+    """Un ZKTeco por empuje no tiene credenciales que consultar: es el aparato
+    el que llama. Leer la contraseña de un dispositivo que no la tiene
+    devuelve None, no revienta."""
+    d = _dispositivo(sede, tipo="zkteco_push", usuario=None)
+    db.add(d)
+    db.commit()
+
+    assert d.password_cifrada is None
+    assert d.password is None
+
+
+def test_asignar_none_borra_la_password(db, sede):
+    """Quitar la credencial de un dispositivo tiene que ser posible, y tiene
+    que dejar la columna en nulo, no un token que cifra la cadena 'None'."""
+    d = _dispositivo(sede)
+    d.password = "secreta123"
+    db.add(d)
+    db.commit()
+
+    d.password = None
+    db.commit()
+
+    assert d.password_cifrada is None
+    assert d.password is None
+
+
+def test_asignar_cadena_vacia_no_deja_un_token_cifrado(db, sede):
+    """Una contraseña vacía es ausencia de contraseña. Si se cifrara, la
+    interfaz mostraría «tiene contraseña configurada» sobre nada."""
+    d = _dispositivo(sede)
+    d.password = ""
+    db.add(d)
+    db.commit()
+
+    assert d.password_cifrada is None
+    assert d.password is None
+
+
+# ── Número de serie: el ancla de la unicidad ─────────────────────────────────
+
+def test_numero_serie_es_unico(db, sede):
+    """§8.4 del diseño: la unicidad de los registros se ancla al número de
+    serie del aparato y no a su identificador interno, para que borrar y
+    volver a crear un dispositivo no duplique su histórico. Eso exige que la
+    serie sea única. La reutilización de la fila es la Tarea 8."""
+    db.add(_dispositivo(sede, numero_serie="SN-001"))
+    db.commit()
+    with pytest.raises(IntegrityError):
+        with db.begin_nested():
+            db.add(_dispositivo(sede, direccion="10.0.0.2",
+                                numero_serie="SN-001"))
+
+
+def test_varios_dispositivos_pueden_estar_sin_identificar(db, sede):
+    """La serie se conoce cuando se habla con el aparato, no cuando se teclea
+    su IP. Dos dispositivos recién dados de alta y todavía sin serie tienen
+    que convivir: con NULL únicos, dar de alta el segundo fallaría."""
+    db.add(_dispositivo(sede, direccion="10.0.0.1"))
+    db.add(_dispositivo(sede, direccion="10.0.0.2"))
+    db.commit()
+
+    sin_serie = db.query(Dispositivo).filter(Dispositivo.numero_serie.is_(None))
+    assert sin_serie.count() == 2
+
+
+# ── Estado, pertenencia y valores por defecto ────────────────────────────────
+
+def test_dispositivo_nace_activo_y_sin_verificar(db, sede):
+    """`activo` existe porque el borrado de un dispositivo es lógico y nunca
+    físico (Tarea 8): sus registros lo referencian. Y el estado observado
+    arranca en el valor pesimista, igual que en el catálogo."""
+    d = _dispositivo(sede)
+    db.add(d)
+    db.commit()
+
+    assert d.activo is True
+    assert d.estado_compatibilidad == "sin_verificar"
+
+
+def test_dispositivo_rechaza_un_estado_de_compatibilidad_desconocido(db, sede):
+    """Misma taxonomía cerrada que el catálogo, y también con CHECK en la
+    base: el estado observado no puede inventar valores que la matriz pública
+    de la Fase 11 no sabe mostrar."""
+    with pytest.raises(IntegrityError):
+        with db.begin_nested():
+            db.add(_dispositivo(sede, estado_compatibilidad="va_bien"))
+
+
+def test_dispositivo_exige_pertenecer_a_una_sede(db):
+    """La sede aporta la zona horaria con la que se completa el instante de
+    cada marcación (§7.5). Un dispositivo huérfano no sabría en qué día cae lo
+    que lee."""
+    with pytest.raises(IntegrityError):
+        with db.begin_nested():
+            db.add(Dispositivo(tipo="hikvision", direccion="10.0.0.1"))
+
+
+def test_la_sede_conoce_sus_dispositivos(db, sede):
+    """Relación en los dos sentidos: la Tarea 15 recorre los dispositivos
+    activos y la 16 filtra informes por la sede del dispositivo donde cayó la
+    marca."""
+    db.add(_dispositivo(sede, direccion="10.0.0.1"))
+    db.add(_dispositivo(sede, direccion="10.0.0.2"))
+    db.commit()
+    db.refresh(sede)
+
+    assert len(sede.dispositivos) == 2
+    assert sede.dispositivos[0].sede.nombre == "Principal"
+
+
+def test_puerto_por_defecto_es_http(db, sede):
+    """80 es lo que usa el único adaptador que existe hoy. Cada adaptador
+    declarará su propio puerto habitual en la Tarea 12; esto solo evita que el
+    campo nazca nulo."""
+    d = _dispositivo(sede)
+    db.add(d)
+    db.commit()
+    assert d.puerto == 80
+
+
+def test_el_resultado_de_la_ultima_prueba_arranca_vacio(db, sede):
+    """Un dispositivo recién dado de alta no se ha probado. Que los tres
+    campos nazcan en nulo es lo que permite a la interfaz distinguir «sin
+    probar» de «probado y falló», que no es lo mismo."""
+    d = _dispositivo(sede)
+    db.add(d)
+    db.commit()
+
+    assert d.ultima_marcacion is None
+    assert d.ultima_prueba_en is None
+    assert d.ultima_prueba_ok is None
+    assert d.ultima_prueba_mensaje is None

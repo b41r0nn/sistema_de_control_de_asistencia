@@ -1,6 +1,7 @@
 from sqlalchemy import (
     Column, Integer, SmallInteger, String, Date, DateTime, Time, Boolean, ForeignKey, UniqueConstraint, CheckConstraint
 )
+from sqlalchemy import text
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from .database import Base
@@ -106,7 +107,7 @@ class Sede(Base):
     zona_horaria = Column(String, nullable=False, default="America/Bogota",
                           server_default="America/Bogota")
 
-    # La relación con `Dispositivo` la añade la Tarea 4, que crea esa tabla.
+    dispositivos = relationship("Dispositivo", back_populates="sede")
 
 
 class CatalogoModelo(Base):
@@ -151,6 +152,118 @@ class CatalogoModelo(Base):
             name="ck_catalogo_estado_conocido",
         ),
     )
+
+
+class Dispositivo(Base):
+    """Un biométrico concreto de un cliente concreto.
+
+    Es la fila que sustituye a `backend/device_config.py`, donde hoy la
+    dirección y las credenciales viven como constantes de módulo leídas al
+    importar: un solo aparato, fijado al arrancar el proceso.
+
+    LA CONTRASEÑA
+    `password` es una propiedad, no una columna: cifra al asignar y descifra
+    al leer, sobre el `crypto_service` que ya protege la configuración de
+    correo. Lo que se persiste es un token Fernet en `password_cifrada`. El
+    `__repr__` está escrito a mano para que ni la contraseña ni el token
+    acaben en un log o en un traceback.
+
+    EL NÚMERO DE SERIE
+    Es el ancla de la unicidad de los registros (§8.4): borrar un dispositivo
+    y volver a crearlo con la misma serie debe reutilizar la fila, para no
+    duplicar el histórico en la siguiente extracción. Esa reutilización la
+    implementa la Tarea 8; aquí solo se garantiza que la serie sea única.
+    Admite nulo porque la serie se conoce cuando se habla con el aparato, no
+    cuando se teclea su IP, y varios dispositivos recién dados de alta pueden
+    convivir sin identificar.
+    """
+    __tablename__ = "dispositivos"
+
+    id        = Column(Integer, primary_key=True, index=True)
+    sede_id   = Column(Integer, ForeignKey("sedes.id"), nullable=False, index=True)
+    # Clave del registro de adaptadores, la misma de `CatalogoModelo.tipo`.
+    tipo      = Column(String, nullable=False, index=True)
+    # Etiqueta legible para la interfaz y para los informes de fallo de la
+    # Tarea 15: una IP es un mal nombre en algo que lee un administrador.
+    nombre    = Column(String, nullable=True)
+    direccion = Column(String, nullable=False)
+    puerto    = Column(Integer, nullable=False, default=80, server_default="80")
+    usuario   = Column(String, nullable=True)
+    # Token Fernet. Nunca la contraseña. Se escribe por la propiedad
+    # `password`, no directamente.
+    password_cifrada = Column(String, nullable=True)
+    numero_serie     = Column(String, unique=True, nullable=True, index=True)
+
+    # Estado OBSERVADO en este aparato, distinto del que el producto declara
+    # en `CatalogoModelo` para su marca. Misma taxonomía cerrada, mismo valor
+    # por defecto pesimista.
+    estado_compatibilidad = Column(String, nullable=False, default="sin_verificar",
+                                   server_default="sin_verificar")
+    # Borrado lógico: los registros de asistencia referencian el dispositivo,
+    # así que nunca se borra físicamente (Tarea 8).
+    # `text("true")` y no "1": PostgreSQL rechaza un entero como default de
+    # una columna booleana, y SQLite entiende el literal TRUE igual.
+    activo = Column(Boolean, nullable=False, default=True,
+                    server_default=text("true"))
+
+    ultima_marcacion = Column(DateTime, nullable=True)
+    # Los tres juntos son el «resultado de la última prueba de conexión» de
+    # §8.1. Separados porque en nulo significan «sin probar», que no es lo
+    # mismo que «probado y falló».
+    ultima_prueba_en       = Column(DateTime, nullable=True)
+    ultima_prueba_ok       = Column(Boolean, nullable=True)
+    ultima_prueba_mensaje  = Column(String, nullable=True)
+
+    sede = relationship("Sede", back_populates="dispositivos")
+
+    __table_args__ = (
+        CheckConstraint(
+            "estado_compatibilidad IN ('verificado', 'en_pruebas', 'sin_verificar')",
+            name="ck_dispositivo_estado_conocido",
+        ),
+    )
+
+    @property
+    def password(self):
+        """La contraseña en claro, o None si el dispositivo no tiene.
+
+        Un ZKTeco por empuje no necesita credenciales: es el aparato el que
+        llama. Leerla de un dispositivo sin contraseña devuelve None en vez de
+        reventar.
+        """
+        if not self.password_cifrada:
+            return None
+        # Import diferido a propósito: `crypto_service` falla al importar si
+        # falta FERNET_KEY (fail-loud, y está bien que lo haga). Importarlo
+        # arriba haría que `models.py` —que importa Alembic— exigiera la clave
+        # solo para describir el esquema.
+        from .crypto_service import desencriptar
+        return desencriptar(self.password_cifrada)
+
+    @password.setter
+    def password(self, valor):
+        """Cifra al asignar. Un valor vacío o nulo deja la columna en nulo.
+
+        Cifrar la cadena vacía produciría un token válido, y entonces la
+        interfaz mostraría «tiene contraseña configurada» sobre nada.
+        """
+        if not valor:
+            self.password_cifrada = None
+        else:
+            from .crypto_service import encriptar   # diferido, ver el getter
+            self.password_cifrada = encriptar(valor)
+
+    def __repr__(self):
+        """Escrito a mano, y no por comodidad: el `repr` acaba en los logs y
+        en cada traceback. Lleva lo que sirve para depurar y nada más. Ni la
+        contraseña ni el token cifrado, que no es secreto pero ensucia el log
+        y no ayuda a nadie.
+        """
+        return (
+            f"<Dispositivo id={self.id} tipo={self.tipo!r} "
+            f"direccion={self.direccion!r} serie={self.numero_serie!r} "
+            f"activo={self.activo}>"
+        )
 
 
 class Configuracion(Base):
