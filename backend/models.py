@@ -75,6 +75,21 @@ class RegistroAsistencia(Base):
     tipo_evento     = Column(String)
     evento_raw      = Column(String)                    # timestamp ISO raw del biométrico
 
+    # De qué aparato vino la marca. Sin esto, dos empleados con el mismo
+    # identificador en equipos distintos se mezclarían sin aviso.
+    #
+    # NULLABLE a propósito, y solo por ahora: el camino de escritura que hay
+    # hoy (`extractor_hikvision.save_to_db`) todavía no sabe de dispositivos,
+    # y ponerlo NOT NULL rompería los 56 tests heredados, que el plan prohíbe
+    # romper. Pasa a NOT NULL cuando la Tarea 15 haya convertido la extracción
+    # en multi-dispositivo y ningún camino de escritura pueda dejarlo en nulo.
+    dispositivo_id  = Column(Integer,
+                             ForeignKey("dispositivos.id",
+                                        name="fk_registros_asistencia_dispositivo"),
+                             nullable=True, index=True)
+
+    dispositivo = relationship("Dispositivo")
+
     empleado = relationship(
         "Empleado",
         primaryjoin="foreign(RegistroAsistencia.empleado_id) == Empleado.employee_id",
