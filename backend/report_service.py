@@ -14,6 +14,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from sqlalchemy.orm import Session
 
+from .identidad_service import mapa_credenciales
 from .models import RegistroAsistencia, Empleado, Turno, TurnoHorario, Festivo
 from .timezone import hoy_bogota
 
@@ -270,14 +271,24 @@ def generar_reporte(
     if not empleados_reporte:
         raise ValueError("No hay empleados activos para los filtros seleccionados.")
 
-    ids_reporte = {e.employee_id for e in empleados_reporte if e.employee_id}
+    # 3. Consultar registros del período.
+    #
+    # La identidad ya NO se resuelve por igualdad de cadenas contra
+    # `employee_id`: se resuelve por credencial de dispositivo
+    # (identidad_service). El código que informa un aparato solo identifica a
+    # una persona DENTRO de ese aparato, así que `empleado_id` —que, pese al
+    # nombre, guarda ese código— no basta por sí solo.
+    #
+    # La consulta se estrecha por código para no traer el período entero de
+    # la empresa, y la resolución exacta se hace después en memoria, con un
+    # solo mapa de credenciales para evitar una consulta por marca.
+    identidad = mapa_credenciales(db)
+    codigos_reporte = identidad.codigos_de(empleados_reporte)
 
-    # 3. Consultar registros del período (por employee_id, no por nombre,
-    #    para mantener histórico si el nombre cambia y separar homónimos).
     query = db.query(RegistroAsistencia).filter(
         RegistroAsistencia.fecha >= fecha_inicio,
         RegistroAsistencia.fecha <= fecha_fin,
-        RegistroAsistencia.empleado_id.in_(ids_reporte)
+        RegistroAsistencia.empleado_id.in_(codigos_reporte)
     )
 
     registros = query.order_by(
@@ -286,19 +297,31 @@ def generar_reporte(
         RegistroAsistencia.hora
     ).all()
 
+    # Resolver cada marca a su persona y descartar las que no pertenecen a
+    # los empleados del informe. Un código desconocido NO revienta nada: se
+    # queda fuera del informe y sigue visible para reconciliar (§8.3).
+    ids_reporte = {e.id for e in empleados_reporte}
+    resueltos = []
+    for r in registros:
+        emp = identidad.resolver(r.dispositivo_id, r.empleado_id)
+        if emp is None or emp.id not in ids_reporte:
+            continue
+        resueltos.append((r, emp))
+
     # 4. Fusionar marcas casi simultáneas (configurable vía .env)
     ventana_fusion = int(os.getenv("MARCA_FUSION_MINUTOS", "2"))
-    registros = _fusionar_marcas_por_empleado_dia(registros, ventana_fusion)
-
-    # Mapa employee_id → nombre canónico (el de la tabla Empleado, no el del biométrico).
-    id_a_nombre = {e.employee_id: e.nombre for e in empleados_reporte if e.employee_id}
+    registros = _fusionar_marcas_por_empleado_dia(
+        [r for r, _ in resueltos], ventana_fusion
+    )
 
     # 5. Pivot: {nombre: {fecha: [time, ...]}} — SOBRE datos ya fusionados.
-    # Usamos el nombre canónico del Empleado (vía employee_id) para que el pivot
-    # coincida con empleados_sorted y resista cambios de nombre en el biométrico.
+    # El nombre es el canónico del `Empleado` resuelto, no el que informó el
+    # aparato: así una persona con credenciales en dos equipos cae en UNA
+    # sola fila del informe, que es el criterio de aceptación de la fase.
+    nombre_por_registro = {r: emp.nombre for r, emp in resueltos}
     pivot: dict = defaultdict(lambda: defaultdict(list))
     for r in registros:
-        nombre_canonico = id_a_nombre.get(r.empleado_id, r.nombre_empleado)
+        nombre_canonico = nombre_por_registro.get(r, r.nombre_empleado)
         pivot[nombre_canonico][r.fecha].append(r.hora)
 
     empleados_sorted = sorted(e.nombre for e in empleados_reporte)
@@ -535,7 +558,7 @@ def _build_ws_completo(ws, dias_laborales, empleados_sorted, pivot,
 def calcular_tardanzas_dia(
     db: Session,
     dia: date,
-    empleados_cache: Optional[dict] = None,
+    identidad_cache=None,
     horarios_cache: Optional[dict] = None,
 ) -> List[dict]:
     """
@@ -548,7 +571,8 @@ def calcular_tardanzas_dia(
     turno no tiene horario para el día, se omite silenciosamente.
 
     Args:
-        empleados_cache: dict opcional {nombre: Empleado} para evitar N+1.
+        identidad_cache: `MapaIdentidad` opcional (identidad_service) para
+                         evitar reconstruirlo en cada dia del acumulado.
         horarios_cache: dict opcional {(turno_id, dia_semana): [...]} para
                         evitar una query por empleado/día.
     """
@@ -556,30 +580,32 @@ def calcular_tardanzas_dia(
     if not es_dia_laboral(dia, festivos):
         return []
 
-    # Primer marca del día por empleado (usar empleado_id, no nombre, para
-    # evitar fusionar homónimos y mantener histórico si el nombre cambia).
+    # Primera marca del día POR PERSONA.
+    #
+    # La identidad se resuelve por credencial de dispositivo, no por igualdad
+    # de cadenas: una persona con credenciales en dos aparatos tiene UNA
+    # primera marca del día, la más temprana de las dos, no una por equipo.
+    # Agrupar por código daría dos "empleados" y contaría dos tardanzas.
     registros = db.query(RegistroAsistencia).filter(
         RegistroAsistencia.fecha == dia
     ).order_by(RegistroAsistencia.empleado_id, RegistroAsistencia.hora).all()
 
+    identidad = identidad_cache if identidad_cache is not None else mapa_credenciales(db)
+
     primeras: dict = {}
     for r in registros:
-        if r.empleado_id and r.empleado_id not in primeras:
-            primeras[r.empleado_id] = (r.hora, r.nombre_empleado)
+        emp = identidad.resolver(r.dispositivo_id, r.empleado_id)
+        # Una marca sin credencial conocida no se cuenta como tardanza, pero
+        # tampoco se pierde: sigue en la base, visible para reconciliar.
+        if emp is None or r.hora is None:
+            continue
+        actual = primeras.get(emp.id)
+        if actual is None or r.hora < actual[0]:
+            primeras[emp.id] = (r.hora, emp)
 
-    # Buscar turno de cada empleado (usar cache indexado por employee_id)
-    if empleados_cache is None:
-        empleados = {e.employee_id: e for e in db.query(Empleado).all()}
-    else:
-        empleados = empleados_cache
     tardanzas = []
 
-    for emp_id, (primera_hora, nombre_raw) in primeras.items():
-        emp = empleados.get(emp_id)
-        # Ignorar si no está registrado como Empleado
-        if not emp:
-            continue
-
+    for _emp_id, (primera_hora, emp) in primeras.items():
         # Omitir silenciosamente si no tiene turno o no tiene horario vigente.
         if emp.turno_id is None:
             continue
@@ -637,7 +663,10 @@ def calcular_tardanzas_acumulado(
     dias_año = get_dias_rango(inicio_año, fecha_hasta, festivos_año)
 
     # Precarga masiva de empleados y horarios para evitar N+1 en el loop.
-    empleados_cache = {e.employee_id: e for e in db.query(Empleado).all()}
+    # El mapa de identidad se construye UNA vez para todo el ano: antes
+    # era {employee_id: Empleado}, y ahora resuelve por credencial de
+    # dispositivo. Reconstruirlo por dia seria N+1 sobre 250 dias.
+    identidad_cache = mapa_credenciales(db)
     horarios_cache = _precargar_horarios(db)
 
     acum = {}
@@ -646,7 +675,7 @@ def calcular_tardanzas_acumulado(
         try:
             tardanzas = calcular_tardanzas_dia(
                 db, dia,
-                empleados_cache=empleados_cache,
+                identidad_cache=identidad_cache,
                 horarios_cache=horarios_cache,
             )
         except HorarioNoConfiguradoError:

@@ -84,8 +84,33 @@ def turno_muestra(db):
 
 
 @pytest.fixture
-def empleado_muestra(db, turno_muestra):
-    from backend.models import Empleado
+def dispositivo_muestra(db):
+    """El aparato al que pertenecen las credenciales de muestra.
+
+    Desde la Fase 1b del plan 2026-11-10-plataforma-multibiometrico, la
+    identidad no se resuelve por igualdad de cadenas contra
+    `Empleado.employee_id`, sino por credencial de dispositivo. Un empleado
+    sin credencial es, correctamente, irresoluble: sus marcas quedan sin
+    asociar. Así que los datos de muestra tienen que incluir el aparato.
+    """
+    from backend.models import Sede, Dispositivo
+    sede = Sede(nombre="Sede de Pruebas")
+    db.add(sede)
+    db.flush()
+    disp = Dispositivo(
+        sede_id=sede.id,
+        tipo="hikvision",
+        direccion="10.0.0.1",
+        numero_serie="SN-MUESTRA",
+    )
+    db.add(disp)
+    db.flush()
+    return disp
+
+
+@pytest.fixture
+def empleado_muestra(db, turno_muestra, dispositivo_muestra):
+    from backend.models import Empleado, EmpleadoCredencial
     emp = Empleado(
         employee_id="EMP001",
         nombre="Juan Perez",
@@ -97,14 +122,26 @@ def empleado_muestra(db, turno_muestra):
     )
     db.add(emp)
     db.flush()
+    # `employee_id` se conserva mientras algo lo siga leyendo, pero lo que
+    # resuelve la identidad es esta credencial.
+    db.add(EmpleadoCredencial(
+        empleado_id=emp.id,
+        dispositivo_id=dispositivo_muestra.id,
+        codigo_en_equipo=emp.employee_id,
+    ))
+    db.flush()
     return emp
 
 
 @pytest.fixture
-def registro_muestra(db, empleado_muestra):
+def registro_muestra(db, empleado_muestra, dispositivo_muestra):
     from backend.models import RegistroAsistencia
     reg = RegistroAsistencia(
+        # `empleado_id` guarda el CÓDIGO que reportó el aparato, pese al
+        # nombre de la columna. Lo que lo liga a una persona es la credencial
+        # de `dispositivo_id`.
         empleado_id=empleado_muestra.employee_id,
+        dispositivo_id=dispositivo_muestra.id,
         nombre_empleado=empleado_muestra.nombre,
         fecha=date(2026, 10, 13),   # Lunes
         hora=time(8, 15),
