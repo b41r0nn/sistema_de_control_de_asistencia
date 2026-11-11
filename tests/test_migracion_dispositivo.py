@@ -21,31 +21,17 @@ import os
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from sqlalchemy import create_engine, text
 
-RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# Última revisión antes del trabajo de esta plataforma. Sellar aquí y subir a
-# head ejecuta solo las migraciones nuevas, sin arrastrar la baseline
-# heredada, que usa construcciones de PostgreSQL que SQLite no entiende.
-REVISION_PREVIA = "c9d1e2f3a4b5"
-
-# El esquema de `registros_asistencia` TAL COMO ESTÁ HOY, antes de la
-# migración. Escrito a mano y no derivado de los modelos: si se derivara,
-# `models.py` ya traería `dispositivo_id` y la prueba no probaría la
-# migración, sino a sí misma.
-ESQUEMA_VIEJO = """
-CREATE TABLE registros_asistencia (
-    id              INTEGER NOT NULL PRIMARY KEY,
-    empleado_id     VARCHAR,
-    nombre_empleado VARCHAR,
-    fecha           DATE,
-    hora            TIME,
-    tipo_evento     VARCHAR,
-    evento_raw      VARCHAR
-);
-"""
+from tests.ayuda_migraciones import (
+    REVISION_PREVIA,
+    TABLA_EMPLEADOS,
+    TABLA_REGISTROS,
+    config as _config,
+    crear_base_vieja,
+    filas as _filas,
+    uno as _uno,
+)
 
 REGISTROS_PREVIOS = [
     ("1001", "Ana Ejemplo Uno",   "2026-10-13", "07:52:10", "Fingerprint Recognition Passed"),
@@ -54,55 +40,13 @@ REGISTROS_PREVIOS = [
 ]
 
 
-def _config(url):
-    cfg = Config(os.path.join(RAIZ, "alembic.ini"))
-    cfg.set_main_option("script_location", os.path.join(RAIZ, "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
-    return cfg
-
-
 @pytest.fixture
 def base_esquema_viejo(tmp_path, monkeypatch):
     """Una base con el esquema de hoy, tres registros y ninguna sede ni
     dispositivo. Es la foto de la instalación de REDIHOS antes de migrar."""
-    archivo = tmp_path / "vieja.db"
-    url = f"sqlite:///{archivo.as_posix()}"
-    monkeypatch.setenv("DATABASE_URL", url)
-
-    eng = create_engine(url)
-    with eng.begin() as con:
-        con.execute(text(ESQUEMA_VIEJO))
-        for emp, nombre, fecha, hora, tipo in REGISTROS_PREVIOS:
-            con.execute(
-                text("INSERT INTO registros_asistencia "
-                     "(empleado_id, nombre_empleado, fecha, hora, tipo_evento, evento_raw) "
-                     "VALUES (:e, :n, :f, :h, :t, :r)"),
-                {"e": emp, "n": nombre, "f": fecha, "h": hora, "t": tipo,
-                 "r": f"{fecha}T{hora}-05:00"},
-            )
-    eng.dispose()
-
-    cfg = _config(url)
-    command.stamp(cfg, REVISION_PREVIA)
-    return url, cfg
-
-
-def _filas(url, consulta):
-    eng = create_engine(url)
-    try:
-        with eng.begin() as con:
-            return con.execute(text(consulta)).mappings().all()
-    finally:
-        eng.dispose()
-
-
-def _uno(url, consulta):
-    eng = create_engine(url)
-    try:
-        with eng.begin() as con:
-            return con.execute(text(consulta)).scalar()
-    finally:
-        eng.dispose()
+    url = crear_base_vieja(tmp_path / "vieja.db", monkeypatch,
+                           registros=REGISTROS_PREVIOS)
+    return url, _config(url)
 
 
 # ── El paso de datos ─────────────────────────────────────────────────────────
@@ -204,18 +148,9 @@ def test_una_base_sin_historico_no_inventa_sede_ni_dispositivo(tmp_path, monkeyp
     «Principal» y un dispositivo apuntando a la IP del `.env` de otro sería
     sembrar basura que el administrador tendría que borrar a mano antes de
     configurar lo suyo."""
-    archivo = tmp_path / "nueva.db"
-    url = f"sqlite:///{archivo.as_posix()}"
-    monkeypatch.setenv("DATABASE_URL", url)
+    url = crear_base_vieja(tmp_path / "nueva.db", monkeypatch)   # sin histórico
 
-    eng = create_engine(url)
-    with eng.begin() as con:
-        con.execute(text(ESQUEMA_VIEJO))
-    eng.dispose()
-
-    cfg = _config(url)
-    command.stamp(cfg, REVISION_PREVIA)
-    command.upgrade(cfg, "head")
+    command.upgrade(_config(url), "head")
 
     assert _uno(url, "SELECT COUNT(*) FROM sedes") == 0
     assert _uno(url, "SELECT COUNT(*) FROM dispositivos") == 0
@@ -250,7 +185,11 @@ def test_el_downgrade_quita_la_columna_y_conserva_los_registros(base_esquema_vie
     url, cfg = base_esquema_viejo
     command.upgrade(cfg, "head")
 
-    command.downgrade(cfg, "-1")
+    # Revisión EXPLÍCITA, no "-1": un "-1" es relativo a head y apunta a otra
+    # migración en cuanto se añade una nueva, con lo que la prueba dejaría de
+    # comprobar lo que dice comprobar. `b2c3d4e5f6a7` es la revisión anterior
+    # a la que añade `dispositivo_id`.
+    command.downgrade(cfg, "b2c3d4e5f6a7")
 
     assert _uno(url, "SELECT COUNT(*) FROM registros_asistencia") == len(REGISTROS_PREVIOS)
     columnas = {f["name"] for f in _filas(url, "PRAGMA table_info(registros_asistencia)")}

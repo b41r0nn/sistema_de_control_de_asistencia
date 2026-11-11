@@ -53,6 +53,50 @@ class Empleado(Base):
     turno      = relationship("Turno", back_populates="empleados")
     registros  = relationship("RegistroAsistencia", back_populates="empleado",
                               primaryjoin="Empleado.employee_id == foreign(RegistroAsistencia.empleado_id)")
+    credenciales = relationship("EmpleadoCredencial", back_populates="empleado",
+                                cascade="all, delete-orphan")
+
+
+class EmpleadoCredencial(Base):
+    """El código con el que una persona se identifica en UN aparato concreto.
+
+    Es la pieza que separa la identidad de la persona del identificador que le
+    dio un equipo. Hoy ese identificador vive en `Empleado.employee_id`, como
+    si fuera un atributo de la persona, y la resolución se hace por igualdad
+    de cadenas (`primaryjoin` de `Empleado.registros`). Con dos aparatos eso
+    se rompe de la peor forma: en silencio, mezclando a dos personas que
+    comparten código en equipos distintos.
+
+    La unicidad es por `(dispositivo_id, codigo_en_equipo)` y NO por el
+    código: el 1001 del aparato A y el 1001 del aparato B son dos credenciales
+    legítimas y distintas.
+
+    Una persona es UNA fila de `Empleado` con una credencial por dispositivo
+    (§8.2). Lo contrario —un empleado por aparato— convertiría a quien marca
+    en dos sedes en dos empleados y haría imposible la Fase 4.
+    """
+    __tablename__ = "empleado_credenciales"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    empleado_id     = Column(Integer,
+                             ForeignKey("empleados.id", ondelete="CASCADE"),
+                             nullable=False, index=True)
+    dispositivo_id  = Column(Integer, ForeignKey("dispositivos.id"),
+                             nullable=False, index=True)
+    codigo_en_equipo = Column(String, nullable=False, index=True)
+
+    empleado    = relationship("Empleado", back_populates="credenciales")
+    dispositivo = relationship("Dispositivo")
+
+    __table_args__ = (
+        UniqueConstraint("dispositivo_id", "codigo_en_equipo",
+                         name="uq_credencial_dispositivo_codigo"),
+    )
+
+    def __repr__(self):
+        return (f"<EmpleadoCredencial empleado={self.empleado_id} "
+                f"dispositivo={self.dispositivo_id} "
+                f"codigo={self.codigo_en_equipo!r}>")
 
 
 class Festivo(Base):
