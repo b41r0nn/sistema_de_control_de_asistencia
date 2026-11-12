@@ -4,9 +4,9 @@
 **Diseño:** [`../specs/2026-11-10-plataforma-multibiometrico-design.md`](../specs/2026-11-10-plataforma-multibiometrico-design.md)
 
 **Última sesión:** 2026-11-12 · **Rama:** `main` · **Sin pushear**
-**Estado:** Fases 0, 1, 1b, 2 y **3** cerradas. **El encargo original está
-entregado**: se da de alta un biométrico desde la interfaz, sin tocar archivos
-ni reiniciar. Siguiente: **Tarea 15**, que abre la Fase 4, la última del hito.
+**Estado:** Fases 0, 1, 1b, 2, 3 cerradas; **Fase 4 empezada (Tarea 15 hecha)**.
+El encargo original está entregado. **Faltan solo las Tareas 16 y 17 para
+cerrar el Hito 1.**
 
 ---
 
@@ -14,7 +14,7 @@ ni reiniciar. Siguiente: **Tarea 15**, que abre la Fase 4, la última del hito.
 
 ```bash
 cd sistema_de_control_de_asistencia
-.venv/Scripts/python.exe -m pytest tests/ -q          # debe dar 312 passed
+.venv/Scripts/python.exe -m pytest tests/ -q          # debe dar 327 passed
 ```
 
 El entorno virtual está montado (`.venv/`, ignorado por git) con
@@ -45,11 +45,11 @@ quedó limpio.
 | 12 | API de sedes y dispositivos | ✅ | `38df60b` |
 | 13 | Prueba de conexión con diagnóstico | ✅ | `9b1f24f` |
 | 14 | Pantallas de Administración | ✅ | `d0c51b8` |
-| **15** | **Orquestación multi-dispositivo** | **⏭ siguiente** | — |
-| 16 | Fusión por dispositivo y filtro de sede | pendiente | — |
+| 15 | Orquestación multi-dispositivo | ✅ | `37fde81` |
+| **16** | **Fusión por dispositivo y filtro de sede** | **⏭ siguiente** | — |
 | 17 | Zona horaria y reloj desajustado | pendiente | — |
 
-Suite: **312 en verde**. Las **47 de caracterización** pasan **sin
+Suite: **327 en verde**. Las **47 de caracterización** pasan **sin
 modificarse** en todos los commits, incluida la Fase 2: ni la excepción
 autorizada hizo falta. De los 56 heredados quedan **55**: la Tarea 11
 retiró `test_main_no_muta_globales_del_modulo`, que afirmaba que existían
@@ -80,15 +80,23 @@ del plan:
    en la 11, corregido al cerrarla— y la del desfase horario en la **Tarea
    17**.
 
-### Dos deudas que vencen en la Tarea 15
+### Dos deudas que NO vencieron en la Tarea 15 — ahora dependen de retirar el camino viejo
 
-Las dos están marcadas en el código con el número de tarea:
+Se preveía cerrarlas en la Tarea 15. No se pudo, con razón, y los comentarios
+del código ya lo explican:
 
-- **`RegistroAsistencia.dispositivo_id` es nullable.** Pasa a `NOT NULL`
-  cuando ningún camino de escritura pueda dejarlo en nulo.
-- **`identidad_service._resolver_sin_dispositivo`** es un respaldo
-  transitorio: resuelve por código si es inequívoco. **Borrarla** cuando
-  `dispositivo_id` sea `NOT NULL`.
+- **`RegistroAsistencia.dispositivo_id` sigue nullable.** El camino nuevo
+  (`extraccion_service`) escribe siempre un id real, pero `save_to_db` -el
+  camino heredado que la caracterización protege- aún puede escribir nulo.
+  Ponerlo `NOT NULL` ahora rompería ~9 pruebas de caracterización.
+- **`identidad_service._resolver_sin_dispositivo`** sigue existiendo por lo
+  mismo: mientras haya un camino que escriba nulo, el respaldo hace falta.
+
+**Las dos vencen cuando se retire `extractor_hikvision.save_to_db`/`normalize`/
+`main`** (el camino viejo de un solo aparato, hoy bypasseado en producción pero
+vivo para la caracterización). Esa retirada es una tarea de limpieza aparte,
+NO parte de la Fase 4, y borraría buena parte de `test_caracterizacion_hikvision.py`
+— conviene acordarla explícitamente antes de hacerla.
 
 ### Trampas del entorno de pruebas, ya pagadas
 
@@ -108,6 +116,14 @@ Las dos están marcadas en el código con el número de tarea:
 ---
 
 ## Pendientes abiertos
+
+### 0. La alerta de extracción incompleta por truncamiento — NUEVO en T15
+
+El camino viejo comparaba `len(raw) < totalMatches` del aparato y llamaba a
+`config_service.add_alerta_extraccion`. El camino nuevo (`extraer_todos`) NO la
+emite, porque el contrato del adaptador no expone totales. Los descartes cubren
+"marcas que no se pudieron procesar", pero no "el aparato tenía más y truncó".
+A recuperar en la Tarea 17, o como refinamiento del contrato.
 
 ### 1. Verificación contra PostgreSQL — la más importante
 
