@@ -3,8 +3,8 @@
 **Plan:** [`2026-11-10-plataforma-multibiometrico.md`](2026-11-10-plataforma-multibiometrico.md)
 **Diseño:** [`../specs/2026-11-10-plataforma-multibiometrico-design.md`](../specs/2026-11-10-plataforma-multibiometrico-design.md)
 
-**Última sesión:** 2026-11-11 · **Rama:** `main` · **Sin pushear**
-**Estado:** Fases 0, 1 y 1b cerradas. Siguiente: **Tarea 10**, que abre la Fase 2.
+**Última sesión:** 2026-11-12 · **Rama:** `main` · **Sin pushear**
+**Estado:** Fases 0, 1, 1b y **2** cerradas. Siguiente: **Tarea 12**, que abre la Fase 3.
 
 ---
 
@@ -12,7 +12,7 @@
 
 ```bash
 cd sistema_de_control_de_asistencia
-.venv/Scripts/python.exe -m pytest tests/ -q          # debe dar 196 passed
+.venv/Scripts/python.exe -m pytest tests/ -q          # debe dar 265 passed
 ```
 
 El entorno virtual está montado (`.venv/`, ignorado por git) con
@@ -38,18 +38,20 @@ quedó limpio.
 | 7 | Resolución en el núcleo | ✅ | `9a9bab8` |
 | 8 | Unicidad por número de serie | ✅ | `4fb9e83` |
 | 9 | `sync_empleados` y reconciliación | ✅ | `c31c6fe` |
-| **10** | **Contrato de adaptador** | **⏭ siguiente** | — |
-| 11 | Adaptador Hikvision, borrar `device_config.py` | pendiente | — |
-| 12 | API de sedes y dispositivos | pendiente | — |
+| 10 | Contrato de adaptador | ✅ | `7b165c9` |
+| 11 | Adaptador Hikvision, borrar `device_config.py` | ✅ | `8102667` |
+| **12** | **API de sedes y dispositivos** | **⏭ siguiente** | — |
 | 13 | Prueba de conexión con diagnóstico | pendiente | — |
 | 14 | Pantallas de Administración | pendiente | — |
 | 15 | Orquestación multi-dispositivo | pendiente | — |
 | 16 | Fusión por dispositivo y filtro de sede | pendiente | — |
 | 17 | Zona horaria y reloj desajustado | pendiente | — |
 
-Suite: **196 en verde**, de los cuales los **56 heredados** siguen pasando y
-las **47 de caracterización** pasan **sin modificarse** (su diff está vacío
-en todos los commits).
+Suite: **265 en verde**. Las **47 de caracterización** pasan **sin
+modificarse** en todos los commits, incluida la Fase 2: ni la excepción
+autorizada hizo falta. De los 56 heredados quedan **55**: la Tarea 11
+retiró `test_main_no_muta_globales_del_modulo`, que afirmaba que existían
+las constantes que esa misma tarea ordena borrar.
 
 Migraciones: cabeza en **`e5f6a7b8c9d0`**. Cinco nuevas, todas con prueba que
 corre Alembic de verdad: `a1b2c3d4e5f6`, `b2c3d4e5f6a7`, `c3d4e5f6a7b8`,
@@ -71,8 +73,9 @@ del plan:
    que `crudo`: el núcleo nunca lo mira para decidir. Ninguna consulta filtra,
    agrupa ni une por él.
 3. De las pruebas de caracterización, **solo dos** están autorizadas a cambiar,
-   y en tareas distintas: la de la fila con fecha NULL en la **Tarea 11**, y la
-   del desfase horario en la **Tarea 17**, no en la 11.
+   y en tareas distintas: la de la fila con fecha NULL en la **Tarea 15** —no
+   en la 11, corregido al cerrarla— y la del desfase horario en la **Tarea
+   17**.
 
 ### Dos deudas que vencen en la Tarea 15
 
@@ -137,7 +140,16 @@ No hay `.github/workflows`. El diseño pedía «dejar el pipeline de pruebas
 corriendo» en la Fase 0, pero ningún paso de las Tareas 1 ni 2 lo incluye, así
 que no se tocó.
 
-### 4. Las pantallas nuevas no se han abierto en un navegador
+### 4. La extracción autenticada contra el aparato real
+
+Último criterio de aceptación de la Fase 2 sin cumplir. El Hikvision responde
+en `192.168.1.127:80` y acepta la URL que construye el adaptador —se verificó
+que rechaza con HTTP 401 y que el error se traduce bien—, pero **no hay `.env`
+en esta copia**, así que no hay credenciales, ni una base con el dispositivo
+dado de alta. Falta comprobar que `fecha` y `hora` salen **idénticas** a las
+del extractor viejo para el mismo día.
+
+### 5. Las pantallas nuevas no se han abierto en un navegador
 
 La reconciliación de la Tarea 9 tiene prueba de backend y `app.js` pasa
 `node --check`, pero nadie la ha visto funcionando. La verificación visual es
@@ -160,6 +172,14 @@ letra del plan:
   toque desde la interfaz no se pierde en el reinicio.
 - **`Dispositivo` tiene `activo`, `nombre` y tres columnas de última prueba**
   en lugar del único `ultima_prueba` del plan.
+- **`Marcacion` conserva el nombre en los eventos no-auth**, al contrario que
+  `normalize`, que lo borra. Allí el nombre decidía qué se guardaba; en el
+  contrato el filtro lo hace `tipo`, así que el nombre puede conservarse para
+  diagnóstico sin afectar al cálculo.
+- **El adaptador redacta toda credencial** de cualquier texto que vaya a un
+  `ResultadoPrueba`. Se encontró una filtración real: los errores de
+  `requests` incrustan la URL y el contexto, y ese mensaje se persiste en
+  `Dispositivo.ultima_prueba_mensaje`.
 - **Los fixtures compartidos de `conftest.py` crean sede, dispositivo y
   credencial.** Con el modelo nuevo, un empleado sin credencial es
   correctamente irresoluble; unos datos de muestra sin aparato ya no
