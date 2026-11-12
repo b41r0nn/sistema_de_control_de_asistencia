@@ -1,90 +1,46 @@
 """
 sync_empleados.py
-Sincroniza la tabla Empleado con las personas enroladas en el biométrico
-Hikvision vía ISAPI /ISAPI/AccessControl/UserInfo/Search.
-Nunca elimina empleados existentes; solo crea o actualiza nombres.
+Sincroniza la tabla Empleado, y sus credenciales, con las personas enroladas
+en el biométrico.
+
+DESDE LA TAREA 11 NO HABLA ISAPI
+La consulta al aparato se hace por el contrato de adaptador
+(`listar_empleados`), no con `requests` a una URL construida aquí. Este
+módulo era el SEGUNDO consumidor de ISAPI del sistema, y mientras lo fuera
+habría dos sitios que mantener cuando cambiara el protocolo.
+
+Nunca elimina empleados ni credenciales; solo crea o actualiza nombres.
 """
-from datetime import datetime
 from typing import Callable, List, Optional
 
-import requests
-from requests.auth import HTTPDigestAuth
 from sqlalchemy.orm import Session
 
+from .adaptadores import crear
 from .dispositivo_service import dispositivos_activos
 from .models import Dispositivo, Empleado, EmpleadoCredencial
-from .device_lock import device_lock
-from .device_config import (
-    DEVICE_IP as IP,
-    DEVICE_USER as USER,
-    DEVICE_PASS as PASS,
-    USER_INFO_URL as URL,
-)
-
-BATCH_SIZE = 1000
 
 
-def _fetch_user_info_page(
-    session: requests.Session,
-    position: int,
-    max_results: int,
-) -> tuple:
-    """Consulta una página del endpoint UserInfo."""
-    payload = {
-        "UserInfoSearchCond": {
-            "searchID": "1",
-            "searchResultPosition": position,
-            "maxResults": max_results,
-        }
-    }
-    try:
-        with device_lock:
-            r = session.post(
-                URL,
-                json=payload,
-                auth=HTTPDigestAuth(USER, PASS),
-                timeout=15,
-            )
-        r.raise_for_status()
-        data = r.json()
-    except requests.exceptions.RequestException as e:
-        raise RuntimeError(f"Error consultando {URL}: {e}")
-
-    search = data.get("UserInfoSearch", {})
-    users  = search.get("UserInfo", []) or []
-    total  = int(search.get("totalMatches", 0) or 0)
-    num    = int(search.get("numOfMatches", len(users)) or len(users))
-    return users, total, num
-
-
-def fetch_all_user_info(
+def listar_enrolados(
+    dispositivo,
     progress_callback: Optional[Callable[[str], None]] = None,
 ) -> List[dict]:
-    """Descarga todas las personas enroladas en el dispositivo."""
-    session = requests.Session()
-    all_users: List[dict] = []
-    position = 0
-    total = None
+    """Las personas enroladas en ese aparato, vía su adaptador.
 
-    while True:
-        users, total_reported, _ = _fetch_user_info_page(
-            session, position, BATCH_SIZE
+    Devuelve dicts con `codigo` y `nombre`, que es la forma que fija el
+    contrato: este módulo ya no sabe que Hikvision los llama `employeeNo` y
+    `name`.
+    """
+    adaptador = crear(dispositivo)
+    if not adaptador.capacidades().listar_empleados:
+        raise ValueError(
+            f"El dispositivo {dispositivo.id} es de tipo "
+            f"{dispositivo.tipo!r}, que no se puede consultar. En un aparato "
+            f"de solo empuje los empleados se dan de alta por reconciliación, "
+            f"no por descarga."
         )
-        if total is None:
-            total = total_reported
-
-        all_users.extend(users)
-
-        if progress_callback:
-            progress_callback(
-                f"Descargando empleados del dispositivo: {len(all_users)}/{total}"
-            )
-
-        if not users:
-            break
-        position += len(users)
-
-    return all_users
+    if progress_callback:
+        progress_callback("Descargando empleados del dispositivo...")
+    return adaptador.listar_empleados()
 
 
 def _dispositivo_de_sincronizacion(db, dispositivo_id):
@@ -141,14 +97,14 @@ def sync_empleados(
     """
     dispositivo = _dispositivo_de_sincronizacion(db, dispositivo_id)
 
-    users = fetch_all_user_info(progress_callback)
+    users = listar_enrolados(dispositivo, progress_callback)
     creados = 0
     actualizados = 0
     credenciales_creadas = 0
 
     for u in users:
-        emp_no = str(u.get("employeeNo", "")).strip()
-        nombre = str(u.get("name", "")).strip()
+        emp_no = str(u.get("codigo", "")).strip()
+        nombre = str(u.get("nombre", "")).strip()
 
         if not emp_no or not nombre:
             continue

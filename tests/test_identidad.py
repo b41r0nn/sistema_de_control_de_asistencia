@@ -926,10 +926,16 @@ def test_asociar_el_mismo_codigo_en_dos_aparatos_a_dos_personas(db, dos_disposit
 # ── sync_empleados ───────────────────────────────────────────────────────────
 
 def _usuarios_del_aparato(monkeypatch, usuarios):
-    """Sustituye la descarga ISAPI: aquí se prueba la lógica de identidad, no
-    la red, que está caracterizada aparte."""
+    """Sustituye la consulta al aparato: aquí se prueba la lógica de
+    identidad, no la red, que está caracterizada aparte.
+
+    Desde la Tarea 11 la costura es `listar_enrolados`, que pasa por el
+    contrato de adaptador, y los usuarios vienen con las claves del CONTRATO
+    (`codigo`, `nombre`), no con las de Hikvision (`employeeNo`, `name`):
+    `sync_empleados` ya no sabe de qué marca es el aparato."""
     import backend.sync_empleados as se
-    monkeypatch.setattr(se, "fetch_all_user_info", lambda cb=None: usuarios)
+    monkeypatch.setattr(se, "listar_enrolados",
+                        lambda dispositivo, cb=None: usuarios)
 
 
 def test_sync_crea_el_empleado_y_su_credencial(db, sede, monkeypatch):
@@ -940,7 +946,7 @@ def test_sync_crea_el_empleado_y_su_credencial(db, sede, monkeypatch):
 
     d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
                                  numero_serie="SN-SYNC")
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
 
     res = sync_empleados(db, dispositivo_id=d.id)
 
@@ -964,7 +970,7 @@ def test_sync_no_duplica_a_quien_ya_existia_antes_de_esta_fase(db, sede, monkeyp
     db.add(antiguo)
     db.commit()
 
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
     res = sync_empleados(db, dispositivo_id=d.id)
 
     assert res["creados"] == 0
@@ -980,7 +986,7 @@ def test_sync_es_idempotente(db, sede, monkeypatch):
 
     d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
                                  numero_serie="SN-SYNC")
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
 
     sync_empleados(db, dispositivo_id=d.id)
     res = sync_empleados(db, dispositivo_id=d.id)
@@ -997,10 +1003,10 @@ def test_sync_actualiza_el_nombre_sin_crear_nada(db, sede, monkeypatch):
 
     d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
                                  numero_serie="SN-SYNC")
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
     sync_empleados(db, dispositivo_id=d.id)
 
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez Ruiz, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez Ruiz, Ana"}])
     res = sync_empleados(db, dispositivo_id=d.id)
 
     assert res["actualizados"] == 1
@@ -1015,7 +1021,7 @@ def test_sync_sin_dispositivo_usa_el_unico_activo(db, sede, monkeypatch):
 
     d, _ = registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1",
                                  numero_serie="SN-SYNC")
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
 
     res = sync_empleados(db)
 
@@ -1030,7 +1036,7 @@ def test_sync_con_varios_dispositivos_exige_elegir(db, sede, monkeypatch):
 
     registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.1", numero_serie="SN-A")
     registrar_dispositivo(db, sede.id, "hikvision", "10.0.0.2", numero_serie="SN-B")
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
 
     with pytest.raises(ValueError, match="varios dispositivos"):
         sync_empleados(db)
@@ -1041,7 +1047,7 @@ def test_sync_sin_ningun_dispositivo_lo_dice_claro(db, monkeypatch):
     tiene que recibir una instrucción, no un fallo opaco."""
     from backend.sync_empleados import sync_empleados
 
-    _usuarios_del_aparato(monkeypatch, [{"employeeNo": "1001", "name": "Pérez, Ana"}])
+    _usuarios_del_aparato(monkeypatch, [{"codigo": "1001", "nombre": "Pérez, Ana"}])
 
     with pytest.raises(ValueError, match="Dá de alta"):
         sync_empleados(db)

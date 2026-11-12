@@ -15,12 +15,12 @@ Este documento separa lo que **está implementado y funcionando** de lo que **po
 | **Estado** | ✅ **Verificada en producción** |
 | **Protocolo** | ISAPI, API HTTP propia de Hikvision |
 | **Sentido** | El servidor consulta al aparato (*pull*) |
-| **Código** | `extractor_hikvision.py`, `backend/sync_empleados.py`, `backend/device_config.py` |
+| **Código** | `backend/adaptadores/hikvision.py` (el adaptador), `extractor_hikvision.py` (fachada de persistencia) |
 | **Probada contra** | El biométrico de REDIHOS, en explotación diaria |
 
 Es la única integración que el producto declara soportar hoy. Extrae marcaciones por rango de fechas, sincroniza empleados y lleva meses en uso real.
 
-**Limitación conocida:** la dirección y las credenciales están hoy fijadas como constantes de módulo en `backend/device_config.py`, leídas del entorno al importar. Un solo aparato, fijado al arrancar el proceso. Resolverlo es el objeto del plan de implementación.
+**Resuelto (Tarea 11, 11-nov):** la dirección y las credenciales viven en la fila de `Dispositivo`, cifradas, y se resuelven en tiempo de ejecución. `backend/device_config.py` —que las leía del entorno al importar y fijaba un único aparato para toda la vida del proceso— está borrado. Queda pendiente la interfaz para darlos de alta sin tocar la base a mano (Tareas 12 a 14).
 
 ---
 

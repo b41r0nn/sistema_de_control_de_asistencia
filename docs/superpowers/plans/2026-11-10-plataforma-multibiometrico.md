@@ -476,7 +476,7 @@ def test_no_queda_ninguna_referencia_a_DEVICE_IP():
 - [ ] **Step 2: Ejecutar y comprobar el fallo**
 - [ ] **Step 3: Mover el código ISAPI detrás del contrato** — `EVENT_MAP` y `AUTH_MINORS` se traducen a `TipoMarcacion` **dentro del adaptador**; el núcleo nunca mira `crudo`
 - [ ] **Step 4: Borrar `backend/device_config.py` y limpiar `.env.example`**
-- [ ] **Step 5: Ejecutar la suite completa** — Expected: **las pruebas de caracterización pasan sin haberse modificado**, con UNA excepción autorizada: `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida` pasa a exigir un descarte informado (§7.4.1). Anotar el cambio en el commit. **La prueba del desfase horario NO se toca aquí**: es de la Tarea 17
+- [ ] **Step 5: Ejecutar la suite completa** — Expected: **las pruebas de caracterización pasan sin haberse modificado**. *(Cerrado el 11-nov con las caracterizaciones intactas: ninguna de las dos excepciones de §7.4.3 hizo falta aquí. La del descarte vence en la Tarea 15 y la del desfase en la 17.)*
 - [ ] **Step 6: Verificar contra el Hikvision real de REDIHOS** — extracción de un día leyendo la configuración desde la base de datos. Comprobar que `fecha` y `hora` de las filas nuevas salen **idénticas** a las que producía el extractor viejo para ese mismo día: el aparato está en `-05:00` y la sede en `America/Bogota`, así que convertir a la zona de la sede no debe mover ni un dígito
 - [ ] **Step 7: Commit** — `refactor(extractor): mover Hikvision detras del contrato de adaptador`
 

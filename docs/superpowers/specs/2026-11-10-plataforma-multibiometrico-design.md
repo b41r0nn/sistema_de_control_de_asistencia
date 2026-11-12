@@ -201,8 +201,12 @@ La Fase 2 es «refactor sin cambio funcional» y el plan prohíbe tocar las prue
 
 | Prueba | Quién la cambia | Por qué |
 | --- | --- | --- |
-| `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida` | Tarea 11 | §7.4.1: la marca pasa a descarte informado |
+| `test_save_to_db_guarda_la_marca_con_fecha_nula_si_la_hora_era_invalida` | **Tarea 15**, no la 11 | §7.4.1: la marca pasa a descarte informado. Ver la nota de abajo |
 | `test_normalize_descarta_el_desfase_horario_y_guarda_la_hora_de_pared` | **Tarea 17**, no la 11 | La zona horaria es el objeto de esa tarea (§7.5) |
+
+> **Corregido al cerrar la Tarea 11 (11-nov).** Se había previsto que la primera excepción venciera en la Tarea 11. No fue así: la Tarea 11 dejó `extractor_hikvision` como fachada, con `normalize` y `save_to_db` intactos, y el descarte vive en el camino NUEVO del adaptador. Mientras la extracción siga usando el camino heredado, las dos conductas coexisten sin contradecirse. La excepción vence cuando la Tarea 15 cambie la orquestación al adaptador, y es **entonces** cuando esa prueba debe actualizarse con su justificación escrita.
+>
+> El resultado neto es mejor de lo planeado: la Fase 2 cerró con las pruebas de caracterización **intactas, sin tocar ni la excepción autorizada**.
 
 **Todas las demás siguen pasando sin modificarse, y eso incluye las de `save_to_db`.** El contrato no lleva nombre, pero sí lo lleva la fila persistida: `nombre_reportado` alimenta `nombre_empleado` igual que hoy, así que el filtro, el dedup y el choque de restricción se comportan igual mientras la Fase 1b no los cambie a propósito.
 

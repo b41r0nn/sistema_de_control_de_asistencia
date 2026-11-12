@@ -316,10 +316,16 @@ Puede ejecutarse como script independiente o ser llamado desde el backend.
 
 #### 4.11.1 Conectividad y autenticación
 
-- Lee `DEVICE_IP`, `DEVICE_USER`, `DEVICE_PASS` del `.env` como valores por
-  defecto, pero los acepta también como parámetros (`ip`, `user`, `password`,
-  `url`) en `fetch_range()`, `fetch_day()` y `main()`.
-- **Los globales `IP`, `USER`, `PASS`, `URL` nunca se mutan** en tiempo de
+- **La configuración del aparato sale de la base de datos**, de la fila de
+  `Dispositivo`, y se resuelve en tiempo de ejecución. `main()` la busca; los
+  argumentos `--ip`, `--user` y `--password` solo la sobrescriben para una
+  ejecución puntual. `fetch_range()` y `fetch_day()` la reciben por parámetro.
+- Ya **no** se lee del `.env`: `backend/device_config.py` está borrado. Leía
+  las variables al importar, con valores por defecto incrustados, y fijaba un
+  único aparato para toda la vida del proceso.
+- **Ya no hay globales de dispositivo que mutar.** El código ISAPI vive en
+  `backend/adaptadores/hikvision.py`, detrás del contrato de adaptador, y
+  recibe la configuración como datos. Lo que queda en tiempo de
   ejecución: `main()` usa variables locales en lugar de `global`. Esto permite
   llamadas concurrentes con distintas credenciales sin condición de carrera.
 - Usa autenticación HTTP Digest contra `http://<IP>/ISAPI/AccessControl/AcsEvent?format=json`.
@@ -570,9 +576,6 @@ Copiar `.env.example` a `.env` y completar los valores reales.
 | `POSTGRES_USER`               | `admin`                                                    | Usuario de PostgreSQL (debe coincidir con `docker-compose.yml`).                                                                                            |
 | `POSTGRES_PASSWORD`           | `<POSTGRES_PASSWORD>`                                      | Contraseña de PostgreSQL.                                                                                                                                   |
 | `POSTGRES_DB`                 | `hikvision`                                                | Nombre de la base de datos.                                                                                                                                 |
-| `DEVICE_IP`                   | `192.168.1.127`                                            | IP del biométrico en la red local.                                                                                                                          |
-| `DEVICE_USER`                 | `admin`                                                    | Usuario del biométrico.                                                                                                                                     |
-| `DEVICE_PASS`                 | `tu_password`                                              | Contraseña del biométrico.                                                                                                                                  |
 | `BACKFILL_TIMEOUT_SEC`        | `3600`                                                     | Techo duro en segundos para el backfill de arranque.                                                                                                        |
 | `FERNET_KEY`                  | `<tu_fernet_key>`                                          | Clave para encriptar la contraseña SMTP en reposo. Generar con `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. |
 | `SMTP_HOST`                   | `smtp.gmail.com`                                           | **DEPRECADO** — ahora se configura en el panel Admin.                                                                                                       |

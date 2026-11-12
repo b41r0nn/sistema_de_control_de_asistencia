@@ -34,8 +34,11 @@ def main():
         log_file.flush()
 
     # Banner de diagnóstico: confirma QUÉ variables de entorno vio el proceso
-    # al arrancar. Si DEVICE_IP está mal seteada, lo vemos acá, no en el log
-    # de uvicorn (que no la imprime).
+    # al arrancar, que es lo que no imprime el log de uvicorn.
+    #
+    # Ya no se informa DEVICE_IP: la dirección del biométrico vive en la fila
+    # de `Dispositivo`, no en el entorno. Si la extracción no encuentra el
+    # aparato, se mira en Administración -> Dispositivos, no aquí.
     emit(f"[DIAG] === run_with_timestamps.py iniciando ===\n")
     emit(f"[DIAG] log_path = {log_path}\n")
     emit(f"[DIAG] cmd      = {' '.join(cmd)}\n")

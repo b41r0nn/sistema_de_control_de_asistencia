@@ -1,152 +1,84 @@
 """
 extractor_hikvision.py
-Extrae eventos de acceso del biométrico Hikvision vía ISAPI REST.
-Adaptado para la Fase 2: Guarda los registros en la base de datos PostgreSQL/SQLite.
-"""
+Extrae eventos de acceso del biométrico Hikvision y los guarda en la base.
 
-import uuid
+QUÉ ES ESTE MÓDULO DESDE LA TAREA 11
+Una FACHADA. El código que habla ISAPI —paginación, traducción de errores,
+vocabulario `EVENT_MAP`/`AUTH_MINORS`, división del día cuando el aparato
+trunca— se movió a `backend/adaptadores/hikvision.py`, detrás del contrato de
+adaptador. Aquí quedan dos cosas:
+
+  1. La forma de PERSISTENCIA (`normalize`, `parse_events`, `save_to_db`),
+     que es lo que la suite de caracterización fija y lo que el resto del
+     sistema consume hoy.
+  2. La orquestación `main`, que la Tarea 15 reemplaza por una extracción
+     multi-dispositivo.
+
+No hay dos copias del código ISAPI: `fetch_range` y `fetch_day` delegan en el
+adaptador.
+
+LA CONFIGURACIÓN YA NO ESTÁ EN EL CÓDIGO
+`backend/device_config.py` está borrado. Leía `DEVICE_IP`, `DEVICE_USER` y
+`DEVICE_PASS` del entorno **al importar**, como constantes de módulo y con
+valores por defecto incrustados: un único aparato, fijado para toda la vida
+del proceso, imposible de cambiar sin reiniciar.
+
+Ahora `main` resuelve la configuración EN TIEMPO DE EJECUCIÓN desde la fila de
+`Dispositivo`, y los argumentos de línea de comandos la sobrescriben si se
+pasan. La contraseña se descifra en memoria, en el momento de usarla.
+"""
 import socket
-import requests
 import argparse
 from datetime import date, timedelta, datetime
-from requests.auth import HTTPDigestAuth
 
-
-class DeviceUnavailableError(Exception):
-    """El biométrico no responde a la red. Distinto de una respuesta
-    legítima vacía (ej. un domingo sin marcaciones). El llamador debe
-    detener el avance del rango: reintentar días ya completados es
-    barato por el dedup existente, y los días restantes se recuperan
-    automáticamente en el próximo arranque con un backfill nuevo."""
-    pass
+import requests  # noqa: F401 - la caracterización parchea `requests.post` por aquí
 
 # Imports de la base de datos
 from backend.database import SessionLocal
 from backend.models import RegistroAsistencia
 from backend.timezone import hoy_bogota
 from backend import config_service
-from backend.device_lock import device_lock
-from backend.device_config import (
-    DEVICE_IP as IP,
-    DEVICE_USER as USER,
-    DEVICE_PASS as PASS,
-    ACS_EVENT_URL as URL,
+from backend.dispositivo_service import dispositivos_activos
+
+# El transporte ISAPI y el vocabulario viven en el adaptador. Se reexportan
+# para no mantener dos copias y para que quien ya importaba de aquí siga
+# funcionando.
+from backend.adaptadores.hikvision import (  # noqa: F401
+    AUTH_MINORS,
+    BATCH_SIZE,
+    EVENT_MAP,
+    ConexionISAPI,
+    DeviceUnavailableError,
+    partir_dia,
+    url_eventos,
 )
 
-# ── Configuración ─────────────────────────────────────────────────────────────
-# DEVICE_IP/USER/PASS y URLs se leen desde backend.device_config para evitar
-# duplicación con backend/sync_empleados.py. Modificar la variable de entorno
-# afecta a ambos módulos por igual.
 
-BATCH_SIZE = 50
+# ── API: delegación en el adaptador ──────────────────────────────────────────
+def fetch_range(start_iso, end_iso, ip=None, user=None, password=None, url=None):
+    """Los eventos crudos de un rango. -> (eventos, total).
 
-# NOTA: el lock global para serializar llamadas al biométrico ahora vive en
-# backend/device_lock.py y es compartido con sync_empleados.py.
-
-EVENT_MAP = {
-    (5, 38):   "Fingerprint Recognition Passed",
-    (5, 75):   "Face Authentication Passed",
-    (5, 104):  "Card Authentication Passed",
-    (5, 21):   "Door Locked",
-    (5, 22):   "Door Unlocked",
-    (5, 39):   "Fingerprint Recognition Failed",
-    (5, 76):   "Face Authentication Failed",
-    (3, 112):  "NTP Auto Time Synchronization",
-    (3, 1029): "Remote: Login",
-    (3, 7):    "Remote: Arming",
-    (3, 6):    "Remote: Disarming",
-}
-
-AUTH_MINORS = {38, 75, 104}
-
-# ── API ───────────────────────────────────────────────────────────────────────
-def fetch_range(start_iso, end_iso, ip=IP, user=USER, password=PASS, url=URL):
-    events, position, total_reported = [], 0, 0
-    # searchID único por sesión de búsqueda: reutilizar el mismo ID entre
-    # llamadas (incluso entre paginaciones) hace que el dispositivo
-    # pise resultados y se pierdan eventos. UUID v4 por llamada.
-    search_id = str(uuid.uuid4())
-    with device_lock:
-        while True:
-            payload = {"AcsEventCond": {
-                "searchID": search_id, "searchResultPosition": position,
-                "maxResults": BATCH_SIZE, "major": 5, "minor": 0,
-                "startTime": start_iso, "endTime": end_iso,
-            }}
-            try:
-                r = requests.post(url, json=payload,
-                                  auth=HTTPDigestAuth(user, password), timeout=15)
-                r.raise_for_status()
-                data = r.json()
-            except requests.exceptions.ConnectionError as e:
-                raise DeviceUnavailableError(f"Sin conexion a {ip}: {e}") from e
-            except requests.exceptions.Timeout as e:
-                raise DeviceUnavailableError(f"Timeout conectando a {ip}: {e}") from e
-            except requests.exceptions.HTTPError as e:
-                raise DeviceUnavailableError(f"HTTP {e.response.status_code} desde {ip}") from e
-            except requests.exceptions.RequestException as e:
-                raise DeviceUnavailableError(f"Fallo de red con {ip}: {e}") from e
-
-            batch = data.get("AcsEvent", {}).get("InfoList", [])
-            total = data.get("AcsEvent", {}).get("totalMatches", 0)
-            if position == 0:
-                total_reported = total
-            if not batch:
-                break
-            events.extend(batch)
-            if len(events) >= total:
-                break
-            position += len(batch)
-
-    return events, total_reported
+    La configuración entra por parámetro, nunca desde una constante de
+    módulo. Sin `ip` no hay aparato al que preguntar: es responsabilidad del
+    llamador resolverlo, y `main` lo saca de la base de datos.
+    """
+    con = ConexionISAPI(direccion=ip, usuario=user, password=password,
+                        url_eventos_override=url)
+    return con.traer_rango(start_iso, end_iso)
 
 
-def fetch_day(day, ip=IP, user=USER, password=PASS, url=URL):
-    ds = day.strftime("%Y-%m-%d")
+def fetch_day(day, ip=None, user=None, password=None, url=None):
+    """Un día entero, partiéndolo si el aparato trunca la respuesta.
 
-    def dedup(lst):
-        seen, out = set(), []
-        for e in lst:
-            k = (e.get("major"), e.get("minor"),
-                 e.get("time", ""), e.get("employeeNoString", ""))
-            if k not in seen:
-                seen.add(k)
-                out.append(e)
-        return out
-
-    full, total = fetch_range(f"{ds}T00:00:00", f"{ds}T23:59:59",
-                              ip=ip, user=user, password=password, url=url)
-    if len(full) >= total:
-        return full, total
-
-    print(f"  [!] {day}: total={total} obtenidos={len(full)} -> dividiendo AM/PM")
-    am, am_t = fetch_range(f"{ds}T00:00:00", f"{ds}T11:59:59",
-                           ip=ip, user=user, password=password, url=url)
-    pm, pm_t = fetch_range(f"{ds}T12:00:00", f"{ds}T23:59:59",
-                           ip=ip, user=user, password=password, url=url)
-
-    combined = []
-    if len(am) < am_t:
-        print(f"  [!] {day} AM truncado -> Q1/Q2")
-        q1, _ = fetch_range(f"{ds}T00:00:00", f"{ds}T05:59:59",
-                            ip=ip, user=user, password=password, url=url)
-        q2, _ = fetch_range(f"{ds}T06:00:00", f"{ds}T11:59:59",
-                            ip=ip, user=user, password=password, url=url)
-        combined.extend(q1 + q2)
-    else:
-        combined.extend(am)
-
-    if len(pm) < pm_t:
-        print(f"  [!] {day} PM truncado -> Q3/Q4")
-        q3, _ = fetch_range(f"{ds}T12:00:00", f"{ds}T17:59:59",
-                            ip=ip, user=user, password=password, url=url)
-        q4, _ = fetch_range(f"{ds}T18:00:00", f"{ds}T23:59:59",
-                            ip=ip, user=user, password=password, url=url)
-        combined.extend(q3 + q4)
-    else:
-        combined.extend(pm)
-
-    return dedup(combined), total
+    La lógica de división vive en el adaptador (`partir_dia`) y recibe la
+    función de rango inyectada. Se le pasa un cierre que llama a
+    `fetch_range` POR SU NOMBRE DE MÓDULO a propósito: así sigue siendo el
+    punto de sustitución que las pruebas usan para programar ventanas.
+    """
+    return partir_dia(
+        day,
+        lambda s, e: fetch_range(s, e, ip=ip, user=user, password=password, url=url),
+    )
 
 
 def normalize(e):
@@ -159,7 +91,7 @@ def normalize(e):
     except (ValueError, TypeError, AttributeError):
         event_date = None
         event_time = None
-        
+
     return {
         "Event Type":          EVENT_MAP.get((major, minor), f"Event({major},{minor})"),
         "Card Holder":         e.get("name", "")             if minor in AUTH_MINORS else "",
@@ -169,8 +101,17 @@ def normalize(e):
         "Raw Time":            raw_t
     }
 
+
 # ── Base de Datos ─────────────────────────────────────────────────────────────
-def save_to_db(db, new_events, include_all=False):
+def save_to_db(db, new_events, include_all=False, dispositivo_id=None):
+    """
+    Guarda los eventos normalizados.
+
+    `dispositivo_id` dice de qué aparato vinieron. Es opcional mientras la
+    extracción siga siendo de un solo dispositivo; la Tarea 15 lo hará
+    obligatorio, y entonces la columna pasa a NOT NULL y desaparece el
+    respaldo transitorio de `identidad_service`.
+    """
     from sqlalchemy.exc import IntegrityError
     added = 0
     for e in new_events:
@@ -200,10 +141,11 @@ def save_to_db(db, new_events, include_all=False):
 
         if not existe:
             # SAVEPOINT por registro: si el constraint
-            # uq_registro_empleado_fecha_hora (NULLS NOT DISTINCT) rechaza
-            # esta marca, se revierte SOLO este registro y se conservan las
-            # marcas validas ya insertadas en este lote. Usar db.rollback()
-            # aqui revertiria la transaccion completa y perderia esos registros.
+            # uq_registro_dispositivo_empleado_fecha_hora (NULLS NOT DISTINCT)
+            # rechaza esta marca, se revierte SOLO este registro y se
+            # conservan las marcas validas ya insertadas en este lote. Usar
+            # db.rollback() aqui revertiria la transaccion completa y
+            # perderia esos registros.
             try:
                 with db.begin_nested():
                     registro = RegistroAsistencia(
@@ -212,7 +154,8 @@ def save_to_db(db, new_events, include_all=False):
                         fecha=fecha,
                         hora=hora,
                         tipo_evento=e.get("Event Type"),
-                        evento_raw=e.get("Raw Time")
+                        evento_raw=e.get("Raw Time"),
+                        dispositivo_id=dispositivo_id,
                     )
                     db.add(registro)
                     db.flush()
@@ -225,30 +168,40 @@ def save_to_db(db, new_events, include_all=False):
                 )
     return added
 
+
 def parse_events(raw_data, day):
     return [normalize(e) for e in raw_data]
 
+
 # ── Main ──────────────────────────────────────────────────────────────────────
+def _dispositivo_por_defecto(db):
+    """El aparato del que extraer cuando no se indica otro.
+
+    Mientras la extracción sea de un solo dispositivo, es el primer activo.
+    La Tarea 15 recorre todos y esta función desaparece.
+
+    Devuelve None si no hay ninguno: una instalación recién creada todavía no
+    ha dado de alta su biométrico, y eso no es un fallo del extractor.
+    """
+    activos = dispositivos_activos(db)
+    return activos[0] if activos else None
+
+
 def main(start_str=None, end_str=None, progress_callback=None):
     p = argparse.ArgumentParser(description="Extractor Hikvision ISAPI -> Database")
     p.add_argument("--start",    default=hoy_bogota().strftime("%Y-%m-%d"))
     p.add_argument("--end",      default=hoy_bogota().strftime("%Y-%m-%d"))
-    p.add_argument("--ip",       default=IP)
-    p.add_argument("--user",     default=USER)
-    p.add_argument("--password", default=PASS)
+    # Sin valores por defecto: la configuracion sale de la base de datos, y
+    # estos argumentos solo existen para sobrescribirla en una ejecucion
+    # puntual desde la linea de comandos.
+    p.add_argument("--ip",       default=None)
+    p.add_argument("--user",     default=None)
+    p.add_argument("--password", default=None)
     p.add_argument("--all",      action="store_true",
                    help="Incluir eventos de sistema ademas de personas")
 
     # Parse args only if called from command line
-    import sys
     args = p.parse_args() if __name__ == "__main__" else p.parse_args([])
-
-    # Variables locales: no se modifican los módulo-level globals.
-    # fetch_range/fetch_day reciben estos valores como parámetros.
-    _ip   = args.ip
-    _user = args.user
-    _pass = args.password
-    _url  = f"http://{_ip}/ISAPI/AccessControl/AcsEvent?format=json"
 
     start_date = start_str if start_str else args.start
     end_date = end_str if end_str else args.end
@@ -256,31 +209,45 @@ def main(start_str=None, end_str=None, progress_callback=None):
     start = date.fromisoformat(start_date)
     end   = date.fromisoformat(end_date)
 
-    msg_init = f"Modo       : GUARDAR EN BASE DE DATOS\nDesde      : {start}\nHasta      : {end}"
-    print(f"{'='*50}\n{msg_init}\n{'='*50}")
-
-    if progress_callback:
-        progress_callback(f"Conectando al dispositivo para extraer desde {start} hasta {end}...")
-
-    # Check rápido de conectividad: socket connect al puerto 80 con timeout
-    # corto. Si falla, abortamos antes de gastar timeouts de 15s por cada
-    # sub-consulta. ICMP puede estar bloqueado por firewall del dispositivo,
-    # por eso TCP al puerto HTTP es más confiable.
-    try:
-        with socket.create_connection((_ip, 80), timeout=3):
-            pass
-    except (socket.timeout, ConnectionRefusedError, OSError) as e:
-        msg = f"[ERROR] Biométrico no responde, abortando extracción ({e})"
-        print(msg)
-        if progress_callback:
-            progress_callback(msg)
-        raise DeviceUnavailableError(f"Biométrico {_ip}:80 no responde: {e}") from e
-
     total_eventos = 0
     current = start
 
     db = SessionLocal()
     try:
+        # La configuracion se resuelve AQUI, en tiempo de ejecucion, desde la
+        # fila del dispositivo. Los argumentos la sobrescriben si se pasaron.
+        dispositivo = _dispositivo_por_defecto(db)
+        _ip     = args.ip or (dispositivo.direccion if dispositivo else None)
+        _user   = args.user or (dispositivo.usuario if dispositivo else None)
+        # La contrasena se descifra en memoria y en el momento de usarla.
+        _pass   = args.password or (dispositivo.password if dispositivo else None)
+        _puerto = (dispositivo.puerto or 80) if dispositivo else 80
+        _disp_id = dispositivo.id if dispositivo else None
+        _url    = url_eventos(_ip, _puerto)
+
+        msg_init = (f"Modo       : GUARDAR EN BASE DE DATOS\n"
+                    f"Desde      : {start}\nHasta      : {end}")
+        print(f"{'='*50}\n{msg_init}\n{'='*50}")
+
+        if progress_callback:
+            progress_callback(
+                f"Conectando al dispositivo para extraer desde {start} hasta {end}...")
+
+        # Check rápido de conectividad: socket connect al puerto del aparato
+        # con timeout corto. Si falla, abortamos antes de gastar timeouts de
+        # 15s por cada sub-consulta. ICMP puede estar bloqueado por firewall
+        # del dispositivo, por eso TCP es más confiable.
+        try:
+            with socket.create_connection((_ip, _puerto), timeout=3):
+                pass
+        except (socket.timeout, ConnectionRefusedError, OSError) as e:
+            msg = f"[ERROR] Biométrico no responde, abortando extracción ({e})"
+            print(msg)
+            if progress_callback:
+                progress_callback(msg)
+            raise DeviceUnavailableError(
+                f"Biométrico {_ip}:{_puerto} no responde: {e}") from e
+
         while current <= end:
             msg_day = f"Procesando {current}..."
             print(f"\n{msg_day}")
@@ -305,7 +272,8 @@ def main(start_str=None, end_str=None, progress_callback=None):
                 raise
 
             evts  = parse_events(raw, current)
-            guardados = save_to_db(db, evts, include_all=args.all)
+            guardados = save_to_db(db, evts, include_all=args.all,
+                                   dispositivo_id=_disp_id)
 
             total_eventos += guardados
             msg_res = f"  -> {guardados} nuevos registros guardados."
@@ -327,8 +295,8 @@ def main(start_str=None, end_str=None, progress_callback=None):
                 config_service.clear_alerta_extraccion(db, current)
 
             # Commit por día: si falla un día posterior, los anteriores ya
-            # están persistidos. El dedup por (nombre, fecha, hora) permite
-            # reintentar el rango completo sin duplicados.
+            # están persistidos. El dedup permite reintentar el rango
+            # completo sin duplicados.
             db.commit()
 
             current += timedelta(days=1)
@@ -350,6 +318,7 @@ def main(start_str=None, end_str=None, progress_callback=None):
     print(f"\n{'='*50}\n{msg_fin}\n{'='*50}")
     if progress_callback:
         progress_callback(msg_fin)
+
 
 if __name__ == "__main__":
     main()

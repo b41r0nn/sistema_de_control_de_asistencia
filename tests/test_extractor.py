@@ -93,41 +93,44 @@ def test_fetch_range_lanza_device_unavailable_en_connection_error():
             fetch_range("2026-10-13T00:00:00", "2026-10-13T23:59:59")
 
 
-def test_main_lanza_device_unavailable_si_biometrico_no_responde():
-    """main() lanza DeviceUnavailableError si el socket check falla."""
-    from extractor_hikvision import main, DeviceUnavailableError
-    import socket
-    with patch("extractor_hikvision.socket.create_connection") as mock_conn:
-        mock_conn.side_effect = socket.timeout("timeout")
-        with pytest.raises(DeviceUnavailableError):
-            main(start_str="2026-10-13", end_str="2026-10-13")
+def test_main_lanza_device_unavailable_si_biometrico_no_responde(db, monkeypatch):
+    """main() lanza DeviceUnavailableError si el socket check falla.
 
-
-# ── Tests que los globales NO se mutan ──────────────────────────────────────
-
-def test_main_no_muta_globales_del_modulo():
-    """
-    Después del refactor (#5), main() no modifica IP, USER, PASS, URL del módulo.
-    Probar que tras llamar main() (que falla por socket), los globales siguen iguales.
+    La aserción no cambia. Lo que cambia es el montaje, y por una razón de la
+    Tarea 11: `main` ya no saca la dirección del aparato de una constante de
+    módulo, la lee de la fila de `Dispositivo`. Así que ahora necesita una
+    base con tablas ANTES de poder saber a qué conectarse, y hay que
+    prestarle la sesión del test.
     """
     import extractor_hikvision as ext
     import socket
 
-    ip_original   = ext.IP
-    user_original = ext.USER
-    pass_original = ext.PASS
-    url_original  = ext.URL
-
+    monkeypatch.setattr(ext, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
     with patch("extractor_hikvision.socket.create_connection") as mock_conn:
         mock_conn.side_effect = socket.timeout("timeout")
         with pytest.raises(ext.DeviceUnavailableError):
             ext.main(start_str="2026-10-13", end_str="2026-10-13")
 
-    # Verificar que los globales no cambiaron
-    assert ext.IP   == ip_original
-    assert ext.USER == user_original
-    assert ext.PASS == pass_original
-    assert ext.URL  == url_original
+
+# ── Los globales del módulo: retirado en la Tarea 11 ────────────────────────
+#
+# Aquí vivía `test_main_no_muta_globales_del_modulo`, que comprobaba que
+# `main()` no mutara `ext.IP`, `ext.USER`, `ext.PASS` ni `ext.URL`. Venía del
+# refactor #5 y era un guardia razonable mientras esas constantes existieran.
+#
+# La Tarea 11 las BORRÓ. `backend/device_config.py` las leía del entorno al
+# importar, con valores por defecto incrustados, y fijaba un único aparato
+# para toda la vida del proceso; el criterio de aceptación de la Fase 2 es
+# que no quede ninguna referencia a `DEVICE_IP`, `DEVICE_USER` ni
+# `DEVICE_PASS` en el código.
+#
+# La prueba y ese criterio son mutuamente excluyentes: no se puede exigir que
+# unos globales no se muten y a la vez que no existan. Se retira porque su
+# sujeto desapareció, no porque estorbara. Lo que garantizaba —que la
+# configuración de un aparato no sea estado global del módulo— lo garantiza
+# ahora algo más fuerte: ya no hay estado global que mutar, y
+# `test_no_queda_ninguna_referencia_a_device_config` lo verifica.
 
 
 def test_fetch_range_acepta_parametros_sin_usar_globales():
