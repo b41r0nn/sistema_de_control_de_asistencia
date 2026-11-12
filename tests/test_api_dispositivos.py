@@ -432,3 +432,265 @@ def test_la_sede_informa_cuantos_dispositivos_tiene(client, admin, sede):
 
     sedes = {s["id"]: s for s in client.get("/api/sedes", headers=admin).json()}
     assert sedes[sede["id"]]["dispositivos"] == 1
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Prueba de conexión y diagnóstico (Tarea 13)
+#
+#  El diseño señala el diagnóstico como «el sitio más fácil por donde se
+#  escapa una contraseña», y por eso esta sección existe sobre todo para
+#  demostrar que no se escapa.
+# ══════════════════════════════════════════════════════════════════════════════
+
+class _RespuestaInfo:
+    def __init__(self, datos, status=200):
+        self._datos, self.status_code = datos, status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests as req
+            err = req.exceptions.HTTPError(f"HTTP {self.status_code}")
+            err.response = self
+            raise err
+
+    def json(self):
+        return self._datos
+
+
+def _aparato_responde(monkeypatch, modelo="DS-K1T671", firmware="V2.3.8",
+                      serie="SN-REAL-001"):
+    import requests
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _RespuestaInfo({
+        "DeviceInfo": {"model": modelo, "firmwareVersion": firmware,
+                       "serialNumber": serie}}))
+
+
+def _aparato_caido(monkeypatch, mensaje="sin ruta"):
+    import requests
+
+    def _falla(*a, **k):
+        raise requests.exceptions.ConnectionError(mensaje)
+
+    monkeypatch.setattr(requests, "get", _falla)
+
+
+def _dispositivo(client, admin, sede, **kw):
+    cuerpo = {"sede_id": sede["id"], "tipo": "hikvision",
+              "direccion": "10.1.0.1", "usuario": "admin",
+              "password": "secretisima", "numero_serie": f"SN-{_siguiente()}"}
+    cuerpo.update(kw)
+    r = client.post("/api/dispositivos", headers=admin, json=cuerpo)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ── La filtración: el criterio de aceptación de la fase ──────────────────────
+
+def test_diagnostico_nunca_contiene_la_password(client, admin, sede, monkeypatch):
+    """*Cubre el Review Focus 5.* La prueba que el plan pide por nombre.
+
+    Se comprueba en los DOS caminos, porque el peligroso es el segundo: con
+    el aparato caído, el mensaje de error lo escribe una librería que
+    incrusta la URL y el contexto de la petición."""
+    d = _dispositivo(client, admin, sede)
+
+    _aparato_responde(monkeypatch)
+    bien = client.get(f"/api/dispositivos/{d['id']}/diagnostico", headers=admin)
+    assert bien.status_code == 200
+    assert "secretisima" not in bien.text
+
+    _aparato_caido(monkeypatch)
+    mal = client.get(f"/api/dispositivos/{d['id']}/diagnostico", headers=admin)
+    assert mal.status_code == 200
+    assert "secretisima" not in mal.text
+
+
+def test_el_diagnostico_redacta_la_credencial_aunque_venga_en_el_error(
+        client, admin, sede, monkeypatch):
+    """El caso real que motiva la redacción final.
+
+    `requests` y `urllib3` incrustan la URL de la petición en sus mensajes de
+    error. Si una URL llevara credenciales embebidas, acabarían en el mensaje
+    y de ahí en el informe. Aquí se simula exactamente eso."""
+    d = _dispositivo(client, admin, sede)
+    _aparato_caido(monkeypatch,
+                   "fallo al conectar con http://admin:secretisima@10.1.0.1/ISAPI")
+
+    r = client.get(f"/api/dispositivos/{d['id']}/diagnostico", headers=admin)
+
+    assert "secretisima" not in r.text
+    assert "***" in r.text
+
+
+def test_el_diagnostico_no_publica_ni_el_token_cifrado(client, admin, sede, monkeypatch):
+    """Tampoco el cifrado. Regalarlo hace que la seguridad dependa solo de
+    que nadie se lleve la FERNET_KEY, y es gratis no darlo."""
+    from backend.models import Dispositivo
+
+    d = _dispositivo(client, admin, sede)
+    _aparato_responde(monkeypatch)
+
+    db = _Session()
+    try:
+        cifrada = db.get(Dispositivo, d["id"]).password_cifrada
+    finally:
+        db.close()
+
+    r = client.get(f"/api/dispositivos/{d['id']}/diagnostico", headers=admin)
+    assert cifrada and cifrada not in r.text
+
+
+def test_la_respuesta_de_probar_tampoco_filtra(client, admin, sede, monkeypatch):
+    """La prueba de conexión devuelve JSON, no el informe, y es otro camino
+    de salida distinto. Se comprueba aparte a propósito."""
+    d = _dispositivo(client, admin, sede)
+    _aparato_caido(monkeypatch, "fallo con http://admin:secretisima@10.1.0.1")
+
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin)
+
+    assert r.status_code == 200
+    assert "secretisima" not in r.text
+
+
+# ── Qué lleva el informe ─────────────────────────────────────────────────────
+
+def test_el_diagnostico_lleva_lo_que_sirve_para_diagnosticar(
+        client, admin, sede, monkeypatch):
+    """Tipo, dirección, firmware, latencia y el error si lo hubo. Un informe
+    sin esto no sirve para pedir ayuda a nadie."""
+    d = _dispositivo(client, admin, sede, direccion="192.168.5.77")
+    _aparato_responde(monkeypatch, modelo="DS-K1T671", firmware="V2.3.8")
+
+    texto = client.get(f"/api/dispositivos/{d['id']}/diagnostico",
+                       headers=admin).text
+
+    assert "hikvision" in texto
+    assert "192.168.5.77" in texto
+    assert "DS-K1T671" in texto
+    assert "V2.3.8" in texto
+    assert "Latencia" in texto
+    assert "CORRECTA" in texto
+    # El usuario SI va: sin el no se puede diagnosticar un 401, y es la mitad
+    # publica del par.
+    assert "admin" in texto
+    assert "configurada" in texto
+
+
+def test_el_diagnostico_se_descarga_como_archivo(client, admin, sede, monkeypatch):
+    """«Informe de diagnóstico descargable», dice el plan: con nombre de
+    archivo, para que el cliente lo pueda adjuntar en un correo."""
+    d = _dispositivo(client, admin, sede)
+    _aparato_responde(monkeypatch)
+
+    r = client.get(f"/api/dispositivos/{d['id']}/diagnostico", headers=admin)
+
+    assert "attachment" in r.headers["content-disposition"]
+    assert f"diagnostico-dispositivo-{d['id']}.txt" in r.headers["content-disposition"]
+    assert r.headers["content-type"].startswith("text/plain")
+
+
+def test_el_diagnostico_de_un_aparato_caido_explica_el_fallo(
+        client, admin, sede, monkeypatch):
+    d = _dispositivo(client, admin, sede)
+    _aparato_caido(monkeypatch, "sin ruta al host")
+
+    texto = client.get(f"/api/dispositivos/{d['id']}/diagnostico",
+                       headers=admin).text
+
+    assert "FALLO" in texto
+    assert "sin ruta" in texto
+
+
+# ── Qué se guarda tras probar ────────────────────────────────────────────────
+
+def test_probar_guarda_el_resultado_para_que_la_interfaz_lo_muestre(
+        client, admin, sede, monkeypatch):
+    """En nulo significa «sin probar», que no es lo mismo que «probado y
+    falló». La interfaz necesita distinguirlos."""
+    d = _dispositivo(client, admin, sede)
+    assert d["ultima_prueba_en"] is None
+    assert d["ultima_prueba_ok"] is None
+
+    _aparato_responde(monkeypatch)
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin).json()
+
+    assert r["dispositivo"]["ultima_prueba_ok"] is True
+    assert r["dispositivo"]["ultima_prueba_en"] is not None
+    assert r["dispositivo"]["ultima_prueba_mensaje"]
+
+
+def test_probar_descubre_y_guarda_el_numero_de_serie(client, admin, sede, monkeypatch):
+    """La serie ancla la unicidad del histórico (§8.4). Averiguarla sola es
+    mejor que pedirle a alguien que la copie de una etiqueta."""
+    d = _dispositivo(client, admin, sede, numero_serie=None)
+    assert d["numero_serie"] is None
+
+    _aparato_responde(monkeypatch, serie="SN-DESCUBIERTA")
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin).json()
+
+    assert r["dispositivo"]["numero_serie"] == "SN-DESCUBIERTA"
+    assert any("serie detectado" in a for a in r["avisos"])
+
+
+def test_una_serie_distinta_avisa_y_NO_se_sobrescribe(client, admin, sede, monkeypatch):
+    """El caso peligroso, y la razón de que esto no sea automático.
+
+    Si la dirección responde un equipo con otra serie, repuntar la fila a la
+    serie nueva re-anclaría el histórico de un aparato al de otro: las marcas
+    del viejo pasarían a atribuirse al nuevo. Se avisa y decide una
+    persona."""
+    serie_original = f"SN-ORIG-{_siguiente()}"
+    d = _dispositivo(client, admin, sede, numero_serie=serie_original)
+
+    _aparato_responde(monkeypatch, serie="SN-OTRO-APARATO")
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin).json()
+
+    assert r["dispositivo"]["numero_serie"] == serie_original
+    avisos = " ".join(r["avisos"])
+    assert "ATENCIÓN" in avisos
+    assert "SN-OTRO-APARATO" in avisos
+
+
+def test_una_conexion_correcta_sube_a_en_pruebas_pero_nunca_a_verificado(
+        client, admin, sede, monkeypatch):
+    """Hablar con el aparato no es haberle extraído marcaciones. El criterio
+    de la Fase 11 es que nada figure como verificado sin una prueba real que
+    lo respalde, y una conexión correcta no lo es."""
+    d = _dispositivo(client, admin, sede)
+    assert d["estado_compatibilidad"] == "sin_verificar"
+
+    _aparato_responde(monkeypatch)
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin).json()
+
+    assert r["dispositivo"]["estado_compatibilidad"] == "en_pruebas"
+
+
+def test_un_fallo_no_cambia_el_estado_de_compatibilidad(client, admin, sede, monkeypatch):
+    d = _dispositivo(client, admin, sede)
+    _aparato_caido(monkeypatch)
+
+    r = client.post(f"/api/dispositivos/{d['id']}/probar", headers=admin).json()
+
+    assert r["resultado"]["ok"] is False
+    assert r["dispositivo"]["estado_compatibilidad"] == "sin_verificar"
+
+
+# ── Permisos y casos borde ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("metodo, sufijo", [
+    ("post", "probar"),
+    ("get", "diagnostico"),
+])
+def test_sin_permiso_no_se_puede_probar_ni_diagnosticar(
+        client, sin_permiso, metodo, sufijo):
+    """El diagnóstico revela la topología de la red del cliente, así que
+    exige el mismo permiso que la gestión."""
+    r = getattr(client, metodo)(f"/api/dispositivos/1/{sufijo}",
+                                headers=sin_permiso)
+    assert r.status_code == 403
+
+
+def test_probar_un_dispositivo_inexistente_falla_claro(client, admin):
+    r = client.post("/api/dispositivos/99999/probar", headers=admin)
+    assert r.status_code == 400
+    assert "99999" in r.json()["detail"]

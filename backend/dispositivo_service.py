@@ -24,7 +24,7 @@ De ahí las dos reglas:
 """
 from zoneinfo import ZoneInfo, available_timezones
 
-from .adaptadores import capacidades_de, tipos_registrados
+from .adaptadores import capacidades_de, crear, tipos_registrados
 from .models import CatalogoModelo, Dispositivo, Sede
 
 
@@ -339,3 +339,160 @@ def editar_dispositivo(db, dispositivo_id, **campos):
 
     db.commit()
     return d
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Prueba de conexión y diagnóstico  (Tarea 13)
+# ═══════════════════════════════════════════════════════════════════════════════
+def probar_dispositivo(db, dispositivo_id):
+    """Pregunta al aparato quién es, y guarda el resultado.
+
+    Devuelve `(dispositivo, ResultadoPrueba, avisos)`. `avisos` son cosas que
+    el administrador debe ver pero que no son fallos de conexión.
+
+    QUÉ SE GUARDA Y QUÉ NO
+    - `ultima_prueba_en`, `_ok` y `_mensaje`: para que la interfaz distinga
+      «sin probar» de «probado y falló», que no es lo mismo.
+    - El `numero_serie`, SOLO si el dispositivo no tenía. Es un regalo: la
+      serie ancla la unicidad del histórico (§8.4) y así se averigua sin que
+      nadie la teclee.
+    - Si la serie guardada NO coincide con la que informa el aparato, **no se
+      sobrescribe**. Esa discrepancia significa que esa dirección IP responde
+      ahora un equipo distinto, y repuntar la fila a la serie nueva
+      re-anclaría el histórico de un aparato al de otro. Se avisa y decide
+      una persona.
+    - `estado_compatibilidad` sube a `en_pruebas` tras una conexión correcta,
+      nunca a `verificado`. Hablar con el aparato no es haberle extraído
+      marcaciones, y el criterio de la Fase 11 es que nada figure como
+      verificado sin una prueba real que lo respalde.
+    """
+    from datetime import datetime
+
+    d = db.get(Dispositivo, dispositivo_id)
+    if d is None:
+        raise ValueError(f"No existe el dispositivo {dispositivo_id}")
+
+    adaptador = crear(d)
+    if not adaptador.capacidades().probar_conexion:
+        raise ValueError(
+            f"Un dispositivo de tipo {d.tipo!r} no se puede probar bajo "
+            f"demanda: manda lo que quiere cuando quiere y no se le puede "
+            f"preguntar. Su estado se ve por la fecha de la última marcación."
+        )
+
+    resultado = adaptador.probar_conexion()
+    avisos = []
+
+    d.ultima_prueba_en = datetime.now()
+    d.ultima_prueba_ok = resultado.ok
+    d.ultima_prueba_mensaje = resultado.mensaje
+
+    serie_informada = (resultado.detalles or {}).get("numero_serie")
+    if resultado.ok and serie_informada:
+        if not d.numero_serie:
+            d.numero_serie = serie_informada
+            avisos.append(
+                f"Número de serie detectado y guardado: {serie_informada}.")
+        elif d.numero_serie != serie_informada:
+            avisos.append(
+                f"ATENCIÓN: este dispositivo tiene guardada la serie "
+                f"{d.numero_serie} pero el aparato en {d.direccion} informa "
+                f"{serie_informada}. Puede que esa dirección la tenga ahora "
+                f"otro equipo. NO se cambió la serie: hacerlo re-anclaría el "
+                f"histórico de un aparato al de otro. Revisalo a mano."
+            )
+
+    if resultado.ok and d.estado_compatibilidad == "sin_verificar":
+        d.estado_compatibilidad = "en_pruebas"
+        avisos.append(
+            "Estado actualizado a «en pruebas»: se consiguió hablar con el "
+            "aparato. Pasa a «verificado» cuando se le hayan extraído "
+            "marcaciones reales de forma repetible."
+        )
+
+    db.commit()
+    return d, resultado, avisos
+
+
+def informe_diagnostico(db, dispositivo_id):
+    """El informe descargable, en texto plano.
+
+    LLEVA lo que sirve para diagnosticar: tipo, dirección, puerto, usuario,
+    modelo, firmware, serie, latencia y el error si lo hubo. Y los avisos.
+
+    NO LLEVA la contraseña. Y para que eso sea una garantía y no una
+    intención, el texto completo pasa por una redacción final contra las
+    credenciales del dispositivo antes de salir. El diseño dice que el
+    diagnóstico es «el sitio más fácil por donde se escapa una contraseña», y
+    tiene razón: los mensajes de error de las librerías HTTP incrustan la URL
+    y el contexto de la petición.
+
+    El usuario SÍ va: sin él no se puede diagnosticar un 401, y no es la
+    credencial, es la mitad pública del par.
+    """
+    d, resultado, avisos = probar_dispositivo(db, dispositivo_id)
+    detalles = resultado.detalles or {}
+
+    lineas = [
+        "INFORME DE DIAGNOSTICO DE DISPOSITIVO BIOMETRICO",
+        "=" * 56,
+        f"Generado            : {_ahora_texto()}",
+        "",
+        "-- Dispositivo --",
+        f"Id                  : {d.id}",
+        f"Nombre              : {d.nombre or '(sin nombre)'}",
+        f"Tipo                : {d.tipo}",
+        f"Sede                : {d.sede.nombre if d.sede else '(sin sede)'}",
+        f"Zona horaria sede   : {d.sede.zona_horaria if d.sede else '-'}",
+        f"Direccion           : {d.direccion}:{d.puerto}",
+        f"Usuario             : {d.usuario or '(sin usuario)'}",
+        f"Contrasena          : {'configurada' if d.password_cifrada else 'sin configurar'}",
+        f"Numero de serie     : {d.numero_serie or '(sin identificar)'}",
+        f"Estado compatibilid.: {d.estado_compatibilidad}",
+        f"Activo              : {'si' if d.activo else 'no'}",
+        f"Ultima marcacion    : {d.ultima_marcacion or '(ninguna)'}",
+        "",
+        "-- Resultado de la prueba --",
+        f"Conexion            : {'CORRECTA' if resultado.ok else 'FALLO'}",
+        f"Mensaje             : {resultado.mensaje}",
+        f"Modelo              : {detalles.get('modelo') or '-'}",
+        f"Firmware            : {detalles.get('firmware') or '-'}",
+        f"Serie informada     : {detalles.get('numero_serie') or '-'}",
+        f"Latencia            : {detalles.get('latencia_ms', '-')} ms",
+    ]
+
+    if avisos:
+        lineas += ["", "-- Avisos --"]
+        lineas += [f"* {a}" for a in avisos]
+
+    lineas += [
+        "",
+        "Este informe NO contiene la contrasena del dispositivo.",
+        "",
+    ]
+
+    texto = "\n".join(lineas)
+    return d, _redactar_credenciales(texto, d)
+
+
+def _ahora_texto():
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _redactar_credenciales(texto, dispositivo):
+    """Quita del texto cualquier credencial del dispositivo.
+
+    Es la última línea de defensa, en el punto donde el texto se convierte en
+    algo que sale del sistema. No sustituye a no incluirla: sustituye a
+    CONFIAR en no haberla incluido. Cubre el caso de que una credencial haya
+    entrado por un camino que nadie previó, como un mensaje de error de
+    `urllib3` con la URL completa, o un administrador que puso la contraseña
+    como nombre del aparato.
+    """
+    salida = texto
+    for secreto in (getattr(dispositivo, "password", None),
+                    getattr(dispositivo, "password_cifrada", None)):
+        if secreto and len(str(secreto)) >= 3:
+            salida = salida.replace(str(secreto), "***")
+    return salida

@@ -1609,3 +1609,53 @@ def delete_dispositivo(
     if d is None:
         raise HTTPException(status_code=404, detail="No existe el dispositivo")
     return dispositivo_service.a_dict(d)
+
+
+# ── Prueba de conexión y diagnóstico (Tarea 13) ──────────────────────────────
+@app.post("/api/dispositivos/{dispositivo_id}/probar")
+def probar_dispositivo(
+    dispositivo_id: int,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    """Prueba la conexión con el aparato y guarda el resultado.
+
+    Es de solo lectura frente al dispositivo (R9) e idempotente: pregunta
+    quién es, no cambia nada en él.
+    """
+    try:
+        d, resultado, avisos = dispositivo_service.probar_dispositivo(
+            db, dispositivo_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "dispositivo": dispositivo_service.a_dict(d),
+        "resultado": resultado.a_dict(),
+        "avisos": avisos,
+    }
+
+
+@app.get("/api/dispositivos/{dispositivo_id}/diagnostico")
+def get_diagnostico_dispositivo(
+    dispositivo_id: int,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    """El informe de diagnóstico, descargable en texto plano.
+
+    Lleva tipo, dirección, usuario, modelo, firmware, serie, latencia y el
+    error si lo hubo. **No lleva la contraseña**, y el texto pasa por una
+    redacción final antes de salir: el diseño señala el diagnóstico como «el
+    sitio más fácil por donde se escapa una contraseña».
+    """
+    try:
+        d, texto = dispositivo_service.informe_diagnostico(db, dispositivo_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    nombre = f"diagnostico-dispositivo-{d.id}.txt"
+    return StreamingResponse(
+        io.BytesIO(texto.encode("utf-8")),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
