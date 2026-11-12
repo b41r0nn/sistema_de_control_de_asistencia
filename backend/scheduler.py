@@ -1,5 +1,5 @@
 from apscheduler.schedulers.background import BackgroundScheduler
-import extractor_hikvision
+from backend import extraccion_service
 from .database import SessionLocal
 from .sync_empleados import sync_empleados
 from .email_service import enviar_reporte_semanal, enviar_reporte_mensual
@@ -17,8 +17,12 @@ def tarea_extraccion_periodica():
         return
     try:
         print("[EXTRACCION] Disparador: scheduler (cron hour=6-20, minute=0)")
-        extractor_hikvision.main()
-        # Solo si la extracción fue exitosa, registramos el timestamp
+        from backend.timezone import hoy_bogota
+        hoy = hoy_bogota().isoformat()
+        extraccion_service.extraer_rango(hoy, hoy)
+        # Solo si la extracción fue exitosa (sin dispositivos fallidos),
+        # registramos el timestamp. extraer_rango levanta
+        # DeviceUnavailableError si alguno falló, y no llegamos aquí.
         db = SessionLocal()
         try:
             set_ultima_extraccion(db)

@@ -122,11 +122,12 @@ class RegistroAsistencia(Base):
     # De qué aparato vino la marca. Sin esto, dos empleados con el mismo
     # identificador en equipos distintos se mezclarían sin aviso.
     #
-    # NULLABLE a propósito, y solo por ahora: el camino de escritura que hay
-    # hoy (`extractor_hikvision.save_to_db`) todavía no sabe de dispositivos,
-    # y ponerlo NOT NULL rompería los 56 tests heredados, que el plan prohíbe
-    # romper. Pasa a NOT NULL cuando la Tarea 15 haya convertido la extracción
-    # en multi-dispositivo y ningún camino de escritura pueda dejarlo en nulo.
+    # NULLABLE a propósito. El camino de producción (extraccion_service, desde
+    # la Tarea 15) escribe SIEMPRE un dispositivo_id real. Sigue nullable solo
+    # porque el camino heredado `extractor_hikvision.save_to_db` -que la suite
+    # de caracterización protege- aún puede escribir nulo. Pasa a NOT NULL
+    # cuando se retire ese camino viejo, que es una decisión aparte: hacerlo
+    # ahora rompería la red de caracterización.
     dispositivo_id  = Column(Integer,
                              ForeignKey("dispositivos.id",
                                         name="fk_registros_asistencia_dispositivo"),

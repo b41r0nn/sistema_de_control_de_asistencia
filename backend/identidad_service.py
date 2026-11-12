@@ -68,8 +68,11 @@ def _resolver_sin_dispositivo(db, codigo):
     Elegir uno sería inventar el dato que falta, y el coste de equivocarse es
     una nómina mal calculada.
 
-    RETIRAR ESTA FUNCIÓN EN LA TAREA 15, cuando `dispositivo_id` pase a NOT
-    NULL y ningún camino de escritura pueda dejarlo en nulo.
+    RETIRAR cuando se retire el camino viejo `extractor_hikvision.save_to_db`
+    y `dispositivo_id` pase a NOT NULL. No fue en la Tarea 15 como se preveía:
+    el camino nuevo (extraccion_service) nunca escribe nulo, pero mientras
+    save_to_db exista -protegido por la caracterización- sigue habiendo un
+    camino que sí puede, así que el respaldo todavía hace falta.
     """
     creds = (
         db.query(EmpleadoCredencial)
