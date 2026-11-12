@@ -40,6 +40,7 @@ from .auth import (
 from . import config_service
 from . import catalogo_service
 from . import reconciliacion_service
+from . import dispositivo_service
 from . import config_correo_service
 from .scheduler import reschedule_report_jobs, scheduler as app_scheduler
 from .timezone import hoy_bogota, ahora_bogota
@@ -1409,3 +1410,202 @@ def test_correo_legacy(
         raise HTTPException(status_code=400, detail=f"Error SMTP: {e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SEDES Y DISPOSITIVOS  (Tarea 12 del plan multi-biométrico)
+#
+#  Lo que la Fase 3 viene a resolver, y lo que se pidió originalmente: dar de
+#  alta un biométrico desde la interfaz, sin tocar archivos ni reiniciar nada.
+#
+#  Todo cuelga del permiso `gestionar_dispositivos`, que es distinto de
+#  `admin_empleados`: da acceso a las credenciales de los aparatos y a apagar
+#  la extracción de uno, y quien administra personal no tiene por qué poder
+#  tocar la infraestructura.
+# ══════════════════════════════════════════════════════════════════════════════
+class SedeIn(BaseModel):
+    nombre: str
+    direccion: Optional[str] = None
+    zona_horaria: Optional[str] = "America/Bogota"
+
+
+class SedeUpdate(BaseModel):
+    nombre: Optional[str] = None
+    direccion: Optional[str] = None
+    zona_horaria: Optional[str] = None
+
+
+class DispositivoIn(BaseModel):
+    sede_id: int
+    tipo: str
+    direccion: str
+    puerto: Optional[int] = 80
+    nombre: Optional[str] = None
+    usuario: Optional[str] = None
+    password: Optional[str] = None
+    numero_serie: Optional[str] = None
+
+
+class DispositivoUpdate(BaseModel):
+    sede_id: Optional[int] = None
+    tipo: Optional[str] = None
+    nombre: Optional[str] = None
+    direccion: Optional[str] = None
+    puerto: Optional[int] = None
+    usuario: Optional[str] = None
+    numero_serie: Optional[str] = None
+    activo: Optional[bool] = None
+    # `password` ausente conserva la que haya; en `null` explícito la borra.
+    # Es el mismo criterio que la configuración de correo, para que editar la
+    # dirección de un aparato no exija reescribir su contraseña.
+    password: Optional[str] = None
+
+
+@app.get("/api/tipos-biometrico")
+def get_tipos_biometrico(
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    """Qué puede elegir un administrador, con su estado y sus capacidades.
+
+    Cada fila trae `implementado`: el catálogo incluye marcas evaluadas que
+    todavía no tienen adaptador, y ofrecerlas como seleccionables sería
+    prometer una compatibilidad que no existe.
+    """
+    return dispositivo_service.tipos_biometrico(db)
+
+
+# ── Sedes ─────────────────────────────────────────────────────────────────────
+@app.get("/api/sedes")
+def get_sedes(
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    return [dispositivo_service.sede_a_dict(s)
+            for s in dispositivo_service.listar_sedes(db)]
+
+
+@app.post("/api/sedes")
+def post_sede(
+    datos: SedeIn,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    try:
+        s = dispositivo_service.crear_sede(
+            db, nombre=datos.nombre, direccion=datos.direccion,
+            zona_horaria=datos.zona_horaria)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return dispositivo_service.sede_a_dict(s)
+
+
+@app.put("/api/sedes/{sede_id}")
+def put_sede(
+    sede_id: int,
+    datos: SedeUpdate,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    try:
+        s = dispositivo_service.editar_sede(
+            db, sede_id, nombre=datos.nombre, direccion=datos.direccion,
+            zona_horaria=datos.zona_horaria)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return dispositivo_service.sede_a_dict(s)
+
+
+@app.delete("/api/sedes/{sede_id}")
+def delete_sede(
+    sede_id: int,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    try:
+        dispositivo_service.borrar_sede(db, sede_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"borrada": sede_id}
+
+
+# ── Dispositivos ──────────────────────────────────────────────────────────────
+@app.get("/api/dispositivos")
+def get_dispositivos(
+    incluir_inactivos: bool = False,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    q = db.query(models.Dispositivo)
+    if not incluir_inactivos:
+        q = q.filter(models.Dispositivo.activo == True)  # noqa: E712
+    return [dispositivo_service.a_dict(d)
+            for d in q.order_by(models.Dispositivo.id).all()]
+
+
+@app.post("/api/dispositivos")
+def post_dispositivo(
+    datos: DispositivoIn,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    """Da de alta un dispositivo, o reutiliza el que ya tenga esa serie.
+
+    La reutilización no es una comodidad: es lo que mantiene estable
+    `dispositivo_id` y, con él, la unicidad del histórico. Si recrear un
+    aparato generara una fila nueva, la siguiente extracción volvería a bajar
+    todo su histórico y aparecería duplicado en los informes.
+    """
+    try:
+        d, reutilizado = dispositivo_service.registrar_dispositivo(
+            db,
+            sede_id=datos.sede_id,
+            tipo=datos.tipo,
+            direccion=datos.direccion,
+            puerto=datos.puerto or 80,
+            usuario=datos.usuario,
+            password=datos.password,
+            numero_serie=datos.numero_serie,
+            nombre=datos.nombre,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    salida = dispositivo_service.a_dict(d)
+    salida["reutilizado"] = reutilizado
+    return salida
+
+
+@app.put("/api/dispositivos/{dispositivo_id}")
+def put_dispositivo(
+    dispositivo_id: int,
+    datos: DispositivoUpdate,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    # `exclude_unset` es lo que distingue «no mandé la contraseña» de «mandé
+    # null para borrarla». Sin esto, cada edición de la dirección borraría la
+    # credencial del aparato.
+    campos = datos.model_dump(exclude_unset=True)
+    try:
+        d = dispositivo_service.editar_dispositivo(db, dispositivo_id, **campos)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return dispositivo_service.a_dict(d)
+
+
+@app.delete("/api/dispositivos/{dispositivo_id}")
+def delete_dispositivo(
+    dispositivo_id: int,
+    db: Session = Depends(get_db),
+    user: models.Usuario = Depends(require_perm("gestionar_dispositivos")),
+):
+    """Da de baja un dispositivo SIN borrarlo.
+
+    Nunca se borra físicamente: `registros_asistencia.dispositivo_id` lo
+    referencia, y borrarlo dejaría el histórico huérfano. Un aparato inactivo
+    no se consulta, pero sus marcas siguen completas y atribuidas.
+    """
+    d = dispositivo_service.desactivar_dispositivo(db, dispositivo_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="No existe el dispositivo")
+    return dispositivo_service.a_dict(d)

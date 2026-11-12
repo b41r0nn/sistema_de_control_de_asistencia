@@ -22,7 +22,10 @@ De ahí las dos reglas:
   2. El borrado es LÓGICO (`activo = False`), nunca físico: los registros de
      asistencia referencian el dispositivo.
 """
-from .models import Dispositivo
+from zoneinfo import ZoneInfo, available_timezones
+
+from .adaptadores import capacidades_de, tipos_registrados
+from .models import CatalogoModelo, Dispositivo, Sede
 
 
 def registrar_dispositivo(db, sede_id, tipo, direccion, puerto=80,
@@ -42,6 +45,15 @@ def registrar_dispositivo(db, sede_id, tipo, direccion, puerto=80,
 
     Devuelve `(dispositivo, reutilizado)`.
     """
+    # El tipo se valida contra el REGISTRO de adaptadores, no contra el
+    # catálogo: el catálogo dice qué se ha evaluado, el registro qué hay
+    # implementado. Dar de alta un Suprema sin adaptador crearía una fila que
+    # falla en la primera extracción, y el usuario creería que compró algo
+    # compatible.
+    _validar_tipo(tipo)
+    if sede_id is None or db.get(Sede, sede_id) is None:
+        raise ValueError(f"No existe la sede {sede_id}")
+
     existente = None
     if numero_serie:
         existente = (
@@ -102,3 +114,228 @@ def dispositivos_activos(db):
         .order_by(Dispositivo.id)
         .all()
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Serialización: la contraseña NUNCA sale
+# ═══════════════════════════════════════════════════════════════════════════════
+def a_dict(dispositivo):
+    """El dispositivo tal como lo ve la API.
+
+    No lleva `password` ni `password_cifrada`. No es solo por el claro: el
+    token cifrado tampoco sale, porque publicarlo lo regala a cualquiera que
+    pueda leer la respuesta, y entonces la seguridad pasa a depender solo de
+    que nadie se lleve la FERNET_KEY. Es gratis no darlo.
+
+    En su lugar va `tiene_password`, que es lo único que la interfaz necesita
+    para decidir si pintar «configurada» o pedirla. El nombre evita incluso
+    la palabra `password` como clave, para que una comprobación ingenua del
+    estilo «que no haya ninguna clave con password» siga siendo cierta.
+    """
+    return {
+        "id": dispositivo.id,
+        "sede_id": dispositivo.sede_id,
+        "sede": dispositivo.sede.nombre if dispositivo.sede else None,
+        "tipo": dispositivo.tipo,
+        "nombre": dispositivo.nombre,
+        "direccion": dispositivo.direccion,
+        "puerto": dispositivo.puerto,
+        "usuario": dispositivo.usuario,
+        "tiene_password": bool(dispositivo.password_cifrada),
+        "numero_serie": dispositivo.numero_serie,
+        "estado_compatibilidad": dispositivo.estado_compatibilidad,
+        "activo": dispositivo.activo,
+        "ultima_marcacion": (dispositivo.ultima_marcacion.isoformat()
+                             if dispositivo.ultima_marcacion else None),
+        "ultima_prueba_en": (dispositivo.ultima_prueba_en.isoformat()
+                             if dispositivo.ultima_prueba_en else None),
+        "ultima_prueba_ok": dispositivo.ultima_prueba_ok,
+        "ultima_prueba_mensaje": dispositivo.ultima_prueba_mensaje,
+    }
+
+
+def sede_a_dict(sede):
+    return {
+        "id": sede.id,
+        "nombre": sede.nombre,
+        "direccion": sede.direccion,
+        "zona_horaria": sede.zona_horaria,
+        "dispositivos": len(sede.dispositivos),
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Sedes
+# ═══════════════════════════════════════════════════════════════════════════════
+def listar_sedes(db):
+    return db.query(Sede).order_by(Sede.nombre).all()
+
+
+def crear_sede(db, nombre, direccion=None, zona_horaria="America/Bogota"):
+    """Da de alta una sede, validando su zona horaria.
+
+    La zona se valida contra la base de zonas del sistema y NO se acepta a
+    ciegas. §7.5 la mete en el cálculo del día: una zona mal escrita
+    -America/Bogotá con acento, por ejemplo- no haría fallar nada visible,
+    pero metería las marcas en el día equivocado en cuanto un aparato dejara
+    de informar su desfase.
+    """
+    nombre = (nombre or "").strip()
+    if not nombre:
+        raise ValueError("La sede necesita un nombre.")
+    _validar_zona(zona_horaria)
+    if db.query(Sede).filter(Sede.nombre == nombre).first():
+        raise ValueError(f"Ya existe una sede llamada {nombre!r}.")
+
+    s = Sede(nombre=nombre, direccion=direccion,
+             zona_horaria=zona_horaria or "America/Bogota")
+    db.add(s)
+    db.commit()
+    return s
+
+
+def editar_sede(db, sede_id, nombre=None, direccion=None, zona_horaria=None):
+    s = db.get(Sede, sede_id)
+    if s is None:
+        raise ValueError(f"No existe la sede {sede_id}")
+    if nombre is not None:
+        nombre = nombre.strip()
+        if not nombre:
+            raise ValueError("La sede necesita un nombre.")
+        choque = db.query(Sede).filter(Sede.nombre == nombre,
+                                       Sede.id != sede_id).first()
+        if choque:
+            raise ValueError(f"Ya existe una sede llamada {nombre!r}.")
+        s.nombre = nombre
+    if direccion is not None:
+        s.direccion = direccion
+    if zona_horaria is not None:
+        _validar_zona(zona_horaria)
+        s.zona_horaria = zona_horaria
+    db.commit()
+    return s
+
+
+def borrar_sede(db, sede_id):
+    """Borra una sede, pero solo si no tiene dispositivos.
+
+    A diferencia de un dispositivo, una sede vacía no está referenciada por
+    ningún registro de asistencia, así que se puede borrar de verdad. Con
+    dispositivos colgando, no: sus marcas quedarían sin sede y el filtro de
+    los informes (Tarea 16) dejaría de funcionar para ellas.
+    """
+    s = db.get(Sede, sede_id)
+    if s is None:
+        raise ValueError(f"No existe la sede {sede_id}")
+    if s.dispositivos:
+        raise ValueError(
+            f"La sede {s.nombre!r} tiene {len(s.dispositivos)} dispositivo(s). "
+            f"Movelos a otra sede antes de borrarla."
+        )
+    db.delete(s)
+    db.commit()
+
+
+def _validar_zona(zona_horaria):
+    if not zona_horaria:
+        return
+    if zona_horaria not in available_timezones():
+        raise ValueError(
+            f"La zona horaria {zona_horaria!r} no existe. Usá un nombre IANA, "
+            f"como America/Bogota."
+        )
+    # Construirla además atrapa los casos que el listado da por válidos pero
+    # el sistema no puede cargar.
+    ZoneInfo(zona_horaria)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Tipos de biométrico que el producto ofrece
+# ═══════════════════════════════════════════════════════════════════════════════
+def tipos_biometrico(db):
+    """Qué puede elegir un administrador al dar de alta un aparato.
+
+    Cruza tres cosas:
+      - el CATÁLOGO (`CatalogoModelo`): qué declara soportar el producto y con
+        qué respaldo;
+      - el REGISTRO de adaptadores: qué hay implementado de verdad;
+      - las CAPACIDADES de cada adaptador, para que la interfaz dibuje solo
+        lo que el aparato sabe hacer (Tarea 14).
+
+    `implementado` es la columna que impide el anti-objetivo más caro del
+    diseño. El catálogo incluye Suprema y Anviz porque están evaluadas, pero
+    no hay adaptador: ofrecerlas como seleccionables sería prometer una
+    compatibilidad que no existe.
+    """
+    implementados = set(tipos_registrados())
+    salida = []
+    for fila in db.query(CatalogoModelo).order_by(CatalogoModelo.marca,
+                                                  CatalogoModelo.tipo).all():
+        implementado = fila.tipo in implementados
+        salida.append({
+            "tipo": fila.tipo,
+            "marca": fila.marca,
+            "modelo": fila.modelo,
+            "firmware": fila.firmware,
+            "estado_compatibilidad": fila.estado,
+            "notas": fila.notas,
+            "implementado": implementado,
+            "capacidades": (capacidades_de(fila.tipo).a_dict()
+                            if implementado else None),
+        })
+    return salida
+
+
+def _validar_tipo(tipo):
+    disponibles = tipos_registrados()
+    if tipo not in disponibles:
+        raise ValueError(
+            f"No hay adaptador para el tipo {tipo!r}. Implementados: "
+            f"{', '.join(disponibles) or 'ninguno'}."
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Dispositivos: edición
+# ═══════════════════════════════════════════════════════════════════════════════
+def editar_dispositivo(db, dispositivo_id, **campos):
+    """Actualiza un dispositivo.
+
+    `password` solo se toca si viene en `campos`: la interfaz no reenvía la
+    contraseña al editar la dirección, igual que ya ocurre con la
+    configuración de correo. Pasarla como None explícito la borra; no pasarla
+    la conserva.
+    """
+    d = db.get(Dispositivo, dispositivo_id)
+    if d is None:
+        raise ValueError(f"No existe el dispositivo {dispositivo_id}")
+
+    if campos.get("sede_id") is not None:
+        if db.get(Sede, campos["sede_id"]) is None:
+            raise ValueError(f"No existe la sede {campos['sede_id']}")
+
+    if campos.get("tipo") is not None:
+        _validar_tipo(campos["tipo"])
+
+    if campos.get("numero_serie"):
+        choque = db.query(Dispositivo).filter(
+            Dispositivo.numero_serie == campos["numero_serie"],
+            Dispositivo.id != dispositivo_id,
+        ).first()
+        if choque:
+            raise ValueError(
+                f"El número de serie {campos['numero_serie']!r} ya es del "
+                f"dispositivo {choque.id}. La serie identifica al aparato y "
+                f"ancla la unicidad de su histórico."
+            )
+
+    for campo in ("sede_id", "tipo", "nombre", "direccion", "puerto",
+                  "usuario", "numero_serie", "activo"):
+        if campo in campos and campos[campo] is not None:
+            setattr(d, campo, campos[campo])
+
+    if "password" in campos:
+        d.password = campos["password"]
+
+    db.commit()
+    return d

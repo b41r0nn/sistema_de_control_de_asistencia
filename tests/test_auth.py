@@ -52,6 +52,12 @@ def test_permisos_dict_contiene_permisos_canonicos():
         "admin_empleados",
         "admin_correo",
         "admin_roles",
+        # Añadido por la Tarea 12 del plan multi-biométrico. Es un permiso
+        # aparte de `admin_empleados` porque da acceso a las credenciales de
+        # los biométricos y a apagar la extracción de un aparato: quien
+        # administra personal no tiene por qué poder tocar la
+        # infraestructura.
+        "gestionar_dispositivos",
     }
     assert permisos_esperados == set(PERMISOS.keys())
 
@@ -72,7 +78,7 @@ def test_hash_argon2_formato():
 
 
 def test_init_rbac_crea_roles_y_permisos(db):
-    from backend.auth import init_rbac
+    from backend.auth import init_rbac, PERMISOS
     from backend.models import Rol, Permiso
     init_rbac(db)
     roles = db.query(Rol).all()
@@ -80,7 +86,11 @@ def test_init_rbac_crea_roles_y_permisos(db):
     nombres_roles = {r.nombre for r in roles}
     assert "Admin" in nombres_roles
     assert "Reportes" in nombres_roles
-    assert len(permisos) == 8
+    # Contra PERMISOS y no contra un número fijo: la lista canónica crece
+    # cada vez que un módulo nuevo necesita su permiso, y un literal obliga a
+    # tocar esta prueba sin que aporte nada. Lo que importa es que init_rbac
+    # cree TODOS los que el código declara.
+    assert {p.nombre for p in permisos} == set(PERMISOS)
 
 
 def test_init_rbac_idempotente(db):

@@ -89,3 +89,26 @@ def crear(dispositivo, **kw):
     fila y devuelve algo que cumple el contrato, sin saber de qué marca es.
     """
     return obtener(dispositivo.tipo)(dispositivo, **kw)
+
+
+def capacidades_de(tipo):
+    """Las capacidades declaradas por el adaptador de ese tipo.
+
+    Se consulta sin instanciar porque son de la CLASE: la interfaz necesita
+    saber qué dibujar antes de que exista ningún dispositivo de ese tipo.
+    """
+    return obtener(tipo).CAPACIDADES
+
+
+# Los adaptadores se importan AQUÍ, al final y a propósito.
+#
+# Un registro que dependa de que alguien más importe el módulo es frágil:
+# `tipos_registrados()` devolvería listas distintas según qué se hubiera
+# importado antes, y la interfaz ofrecería unas marcas u otras según el orden
+# de arranque. Importándolos aquí, pedir `backend.adaptadores` basta para que
+# el registro esté completo.
+#
+# El import circular no es un problema: cuando se ejecuta esta línea,
+# `registrar` ya está definido en este módulo a medio inicializar, que es todo
+# lo que `hikvision` necesita de él.
+from . import hikvision  # noqa: E402,F401

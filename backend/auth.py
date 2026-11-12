@@ -38,6 +38,11 @@ PERMISOS = {
     "admin_empleados":         "Editar empleados (departamento, hora, tolerancia, activo)",
     "admin_correo":            "Configurar correo y probar envío",
     "admin_roles":             "Administrar usuarios, roles y permisos",
+    # Da acceso a las credenciales de los biométricos y a apagar la
+    # extracción de un aparato, así que es un permiso aparte de
+    # `admin_empleados`: quien administra personal no tiene por qué poder
+    # tocar la infraestructura.
+    "gestionar_dispositivos":  "Administrar sedes y dispositivos biométricos",
 }
 
 
