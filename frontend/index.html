@@ -803,6 +803,7 @@
         <div class="puzzle-tabs">
             <button class="tab-btn active" onclick="showTab('empleados')">Empleados</button>
             <button class="tab-btn"        onclick="showTab('turnos')">Turnos</button>
+            <button class="tab-btn" id="tab-btn-dispositivos" onclick="showTab('dispositivos')">Dispositivos</button>
             <button class="tab-btn"        onclick="showTab('festivos')">Festivos</button>
             <button class="tab-btn"        onclick="showTab('correo')">Correo</button>
             <button class="tab-btn"        onclick="showTab('roles')">Usuarios y roles</button>
@@ -850,6 +851,127 @@
                     <table class="data-table">
                         <thead><tr><th>Código</th><th>Nombre en Biométrico</th><th>Dispositivo</th><th>Marcas</th><th>Última</th><th>Asociar a</th></tr></thead>
                         <tbody id="tabla-sin-asociar"><tr><td colspan="6" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- TAB: Dispositivos -->
+        <div id="tab-dispositivos" class="tab-content space-y-4">
+
+            <!-- Sedes -->
+            <div class="glass p-5 space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                        <h3 class="text-sm font-semibold text-white">Sedes</h3>
+                        <p class="text-xs text-slate-400">Cada sede aporta la <strong>zona horaria</strong> con la que se interpretan las marcas de sus aparatos. No es decorativa: si un biométrico no informa su desfase, es esta la que decide en qué día cae cada marcación.</p>
+                    </div>
+                    <button onclick="cargarDispositivos()" class="text-xs text-[#34e59e] hover:text-[#6dd5fa]">↻ Actualizar</button>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Nombre</label>
+                        <input id="sede-nombre" class="form-input" placeholder="Principal">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Dirección</label>
+                        <input id="sede-direccion" class="form-input" placeholder="Opcional">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Zona horaria</label>
+                        <input id="sede-zona" class="form-input" value="America/Bogota">
+                    </div>
+                    <div class="flex items-end">
+                        <button onclick="crearSede()" class="btn-primary w-full">Agregar sede</button>
+                    </div>
+                </div>
+
+                <div class="overflow-auto max-h-48 custom-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>Sede</th><th>Dirección</th><th>Zona horaria</th><th>Aparatos</th><th></th></tr></thead>
+                        <tbody id="tabla-sedes"><tr><td colspan="5" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Alta de dispositivo -->
+            <div class="glass p-5 space-y-3">
+                <div>
+                    <h3 class="text-sm font-semibold text-white">Agregar biométrico</h3>
+                    <p class="text-xs text-slate-400">La contraseña se guarda <strong>cifrada</strong> y no vuelve a mostrarse. Si el aparato ya existía con el mismo número de serie, se actualiza esa misma ficha en vez de duplicarla: es lo que evita que su histórico se duplique.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Tipo de biométrico</label>
+                        <select id="disp-tipo" class="form-input"></select>
+                        <p id="disp-tipo-aviso" class="text-xs text-slate-500 mt-1"></p>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Sede</label>
+                        <select id="disp-sede" class="form-input"></select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Nombre (opcional)</label>
+                        <input id="disp-nombre" class="form-input" placeholder="Entrada principal">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Dirección IP</label>
+                        <input id="disp-direccion" class="form-input" placeholder="192.168.1.127">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Puerto</label>
+                        <input id="disp-puerto" class="form-input" type="number" value="80">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Número de serie (opcional)</label>
+                        <input id="disp-serie" class="form-input" placeholder="Se detecta al probar la conexión">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Usuario</label>
+                        <input id="disp-usuario" class="form-input" placeholder="admin" autocomplete="off">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-400 mb-1">Contraseña</label>
+                        <input id="disp-password" class="form-input" type="password" autocomplete="new-password">
+                    </div>
+                    <div class="flex items-end">
+                        <button onclick="crearDispositivo()" class="btn-primary w-full">Agregar biométrico</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Dispositivos dados de alta -->
+            <div class="glass p-5 space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                        <h3 class="text-sm font-semibold text-white">Biométricos</h3>
+                        <p class="text-xs text-slate-400">Dar de baja un aparato no borra su histórico: sus marcas siguen atribuidas a él y salen en los informes. Solo deja de consultarse.</p>
+                    </div>
+                    <label class="text-xs text-slate-400 flex items-center gap-2">
+                        <input type="checkbox" id="disp-ver-inactivos" onchange="cargarDispositivos()">
+                        Ver también los dados de baja
+                    </label>
+                </div>
+                <div class="overflow-auto custom-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>Aparato</th><th>Tipo</th><th>Sede</th><th>Dirección</th><th>Serie</th><th>Estado</th><th>Última prueba</th><th>Acciones</th></tr></thead>
+                        <tbody id="tabla-dispositivos"><tr><td colspan="8" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Compatibilidad declarada -->
+            <div class="glass p-5 space-y-3">
+                <div>
+                    <h3 class="text-sm font-semibold text-white">Compatibilidad declarada</h3>
+                    <p class="text-xs text-slate-400">Lo que el producto dice soportar, y con qué respaldo. <strong>Verificado</strong> significa probado contra un aparato real; <strong>sin verificar</strong> significa que podría funcionar y nadie lo ha comprobado. Las marcas sin adaptador no se pueden dar de alta todavía.</p>
+                </div>
+                <div class="overflow-auto max-h-64 custom-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>Marca</th><th>Vía</th><th>Estado</th><th>Disponible</th><th>Notas</th></tr></thead>
+                        <tbody id="tabla-compatibilidad"><tr><td colspan="5" class="text-center py-4 text-slate-500 text-xs">Cargando...</td></tr></tbody>
                     </table>
                 </div>
             </div>

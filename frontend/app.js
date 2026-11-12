@@ -236,10 +236,16 @@ async function initApp() {
 
     // Ocultar Admin si no tiene permisos administrativos
     const adminNav = document.getElementById('nav-admin');
-    const adminAny = ['admin_empleados','admin_correo','admin_roles','sync_empleados','forzar_extraccion'].some(p => tienePermiso(p));
+    const adminAny = ['admin_empleados','admin_correo','admin_roles','sync_empleados',
+                      'forzar_extraccion','gestionar_dispositivos'].some(p => tienePermiso(p));
     if (adminNav) adminNav.style.display = adminAny ? '' : 'none';
 
     // Ocultar pestaña de histórico en reportes si no tiene permiso
+    // La gestión de dispositivos da acceso a las credenciales de los
+    // aparatos: quien no tenga ese permiso no debe ver ni la pestaña.
+    const btnDisp = document.getElementById('tab-btn-dispositivos');
+    if (btnDisp) btnDisp.style.display = tienePermiso('gestionar_dispositivos') ? '' : 'none';
+
     const btnHist = document.getElementById('tab-btn-historico');
     if (btnHist) btnHist.style.display = tienePermiso('ver_historico_tardanzas') ? '' : 'none';
 
@@ -275,7 +281,7 @@ function showView(name) {
 }
 
 function showTab(name) {
-    const tabs = ['empleados','turnos','festivos','correo','roles'];
+    const tabs = ['empleados','turnos','dispositivos','festivos','correo','roles'];
     const adminTabs = document.getElementById('view-admin').querySelectorAll('.tab-btn');
     adminTabs.forEach((b, i) => {
         if (i >= tabs.length) return;
@@ -287,6 +293,7 @@ function showTab(name) {
     if (name === 'empleados') cargarEmpleadosAdmin();
     if (name === 'turnos')    cargarTurnos();
     if (name === 'roles')     cargarUsuariosRoles();
+    if (name === 'dispositivos') cargarDispositivos();
 }
 
 function showReportTab(name) {
@@ -1554,3 +1561,319 @@ document.addEventListener('DOMContentLoaded', () => {
     setupFormCorreo();
     checkAuth();
 });
+
+
+// ── Admin: Sedes y Dispositivos (Tarea 14) ──────────────────────────────────
+//
+// Dos ideas gobiernan esta pantalla:
+//
+// 1. La interfaz dibuja SOLO lo que el adaptador declara saber hacer. Un
+//    ZKTeco por empuje manda lo que quiere cuando quiere y no se le puede
+//    preguntar, así que no se le ofrece "probar conexión" ni "listar
+//    empleados". Ofrecer un botón que no puede funcionar es peor que no
+//    ofrecerlo.
+//
+// 2. Nada se presenta como compatible sin respaldo. El estado de cada marca
+//    se muestra tal cual, y las que no tienen adaptador no se pueden dar de
+//    alta. Es el anti-objetivo más caro del diseño: un cliente que compra por
+//    una compatibilidad declarada y descubre que su modelo no funciona.
+
+let _tiposBiometrico = [];
+let _sedesCache = [];
+
+async function cargarDispositivos() {
+    if (!tienePermiso('gestionar_dispositivos')) return;
+    await cargarTiposBiometrico();
+    await cargarSedes();
+    await cargarTablaDispositivos();
+}
+
+async function cargarTiposBiometrico() {
+    try {
+        const res = await apiFetch(`${API}/tipos-biometrico`);
+        if (!res.ok) return;
+        _tiposBiometrico = await res.json();
+    } catch (e) { _tiposBiometrico = []; }
+
+    // Solo los implementados son seleccionables.
+    const sel = document.getElementById('disp-tipo');
+    if (sel) {
+        const disponibles = _tiposBiometrico.filter(t => t.implementado);
+        sel.innerHTML = disponibles.length
+            ? disponibles.map(t =>
+                `<option value="${escapeHtml(t.tipo)}">${escapeHtml(t.marca)} — ${escapeHtml(t.tipo)}</option>`).join('')
+            : '<option value="">(no hay adaptadores disponibles)</option>';
+        sel.onchange = pintarAvisoDelTipo;
+        pintarAvisoDelTipo();
+    }
+
+    const tbody = document.getElementById('tabla-compatibilidad');
+    if (tbody) {
+        tbody.innerHTML = _tiposBiometrico.map(t => `
+            <tr>
+                <td class="text-slate-300">${escapeHtml(t.marca)}</td>
+                <td class="font-mono text-xs text-slate-400">${escapeHtml(t.tipo)}</td>
+                <td>${etiquetaEstado(t.estado_compatibilidad)}</td>
+                <td class="text-xs ${t.implementado ? 'text-[#34e59e]' : 'text-slate-500'}">
+                    ${t.implementado ? 'sí' : 'todavía no'}
+                </td>
+                <td class="text-xs text-slate-400">${escapeHtml(t.notas || '')}</td>
+            </tr>`).join('');
+    }
+}
+
+function etiquetaEstado(estado) {
+    const estilos = {
+        verificado:     'text-[#34e59e]',
+        en_pruebas:     'text-amber-400',
+        sin_verificar:  'text-slate-500',
+    };
+    const textos = {
+        verificado:     'verificado',
+        en_pruebas:     'en pruebas',
+        sin_verificar:  'sin verificar',
+    };
+    const clase = estilos[estado] || 'text-slate-500';
+    const texto = textos[estado] || estado || '—';
+    return `<span class="text-xs font-semibold ${clase}">${escapeHtml(texto)}</span>`;
+}
+
+function pintarAvisoDelTipo() {
+    const sel = document.getElementById('disp-tipo');
+    const aviso = document.getElementById('disp-tipo-aviso');
+    if (!sel || !aviso) return;
+    const t = _tiposBiometrico.find(x => x.tipo === sel.value);
+    if (!t) { aviso.textContent = ''; return; }
+    aviso.innerHTML = `${etiquetaEstado(t.estado_compatibilidad)} ` +
+        `<span class="text-slate-500">${escapeHtml(t.notas || '')}</span>`;
+}
+
+async function cargarSedes() {
+    try {
+        const res = await apiFetch(`${API}/sedes`);
+        if (!res.ok) return;
+        _sedesCache = await res.json();
+    } catch (e) { _sedesCache = []; }
+
+    const tbody = document.getElementById('tabla-sedes');
+    if (tbody) {
+        tbody.innerHTML = _sedesCache.length ? _sedesCache.map(s => `
+            <tr>
+                <td class="text-slate-300">${escapeHtml(s.nombre)}</td>
+                <td class="text-xs text-slate-400">${escapeHtml(s.direccion || '—')}</td>
+                <td class="font-mono text-xs text-slate-400">${escapeHtml(s.zona_horaria)}</td>
+                <td class="text-xs text-slate-400">${s.dispositivos}</td>
+                <td>
+                    <button class="btn-borrar-sede text-xs text-red-400 hover:text-red-300"
+                            data-id="${s.id}" data-nombre="${escapeHtml(s.nombre)}"
+                            ${s.dispositivos ? 'disabled title="Tiene aparatos asignados"' : ''}>
+                        Borrar
+                    </button>
+                </td>
+            </tr>`).join('')
+            : '<tr><td colspan="5" class="text-center py-4 text-slate-500 text-xs">Ninguna sede todavía</td></tr>';
+
+        tbody.querySelectorAll('.btn-borrar-sede').forEach(b => {
+            b.addEventListener('click', () => borrarSede(b.dataset.id, b.dataset.nombre));
+        });
+    }
+
+    const sel = document.getElementById('disp-sede');
+    if (sel) {
+        sel.innerHTML = _sedesCache.length
+            ? _sedesCache.map(s => `<option value="${s.id}">${escapeHtml(s.nombre)}</option>`).join('')
+            : '<option value="">(creá una sede primero)</option>';
+    }
+}
+
+async function cargarTablaDispositivos() {
+    const tbody = document.getElementById('tabla-dispositivos');
+    if (!tbody) return;
+    const verInactivos = document.getElementById('disp-ver-inactivos')?.checked;
+    try {
+        const res = await apiFetch(`${API}/dispositivos?incluir_inactivos=${verInactivos ? 'true' : 'false'}`);
+        if (!res.ok) return;
+        const datos = await res.json();
+        if (!datos.length) {
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-slate-500 text-xs">Ningún biométrico dado de alta</td></tr>';
+            return;
+        }
+        tbody.innerHTML = datos.map(d => {
+            const caps = (_tiposBiometrico.find(t => t.tipo === d.tipo) || {}).capacidades || {};
+            // Paso 2 de la tarea: los botones que el adaptador no declara NO
+            // se dibujan.
+            const acciones = [];
+            if (caps.probar_conexion) {
+                acciones.push(`<button class="btn-probar text-xs text-[#34e59e] hover:text-[#6dd5fa]" data-id="${d.id}">Probar</button>`);
+                acciones.push(`<button class="btn-diag text-xs text-slate-400 hover:text-slate-200" data-id="${d.id}">Diagnóstico</button>`);
+            }
+            if (caps.listar_empleados) {
+                acciones.push(`<button class="btn-sync text-xs text-slate-400 hover:text-slate-200" data-id="${d.id}">Sincronizar empleados</button>`);
+            }
+            if (d.activo) {
+                acciones.push(`<button class="btn-baja text-xs text-red-400 hover:text-red-300" data-id="${d.id}" data-nombre="${escapeHtml(d.nombre || d.direccion)}">Dar de baja</button>`);
+            }
+            return `
+            <tr class="${d.activo ? '' : 'opacity-50'}">
+                <td class="text-slate-300">${escapeHtml(d.nombre || '(sin nombre)')}${d.activo ? '' : ' <span class="text-xs text-red-400">(de baja)</span>'}</td>
+                <td class="font-mono text-xs text-slate-400">${escapeHtml(d.tipo)}</td>
+                <td class="text-xs text-slate-400">${escapeHtml(d.sede || '—')}</td>
+                <td class="font-mono text-xs text-slate-400">${escapeHtml(d.direccion)}:${d.puerto}</td>
+                <td class="font-mono text-xs text-slate-400">${escapeHtml(d.numero_serie || '—')}</td>
+                <td>${etiquetaEstado(d.estado_compatibilidad)}</td>
+                <td class="text-xs">${pintarUltimaPrueba(d)}</td>
+                <td class="space-x-2 whitespace-nowrap">${acciones.join(' ')}</td>
+            </tr>`;
+        }).join('');
+
+        tbody.querySelectorAll('.btn-probar').forEach(b =>
+            b.addEventListener('click', () => probarDispositivo(b.dataset.id)));
+        tbody.querySelectorAll('.btn-diag').forEach(b =>
+            b.addEventListener('click', () => descargarDiagnostico(b.dataset.id)));
+        tbody.querySelectorAll('.btn-sync').forEach(b =>
+            b.addEventListener('click', () => sincronizarDesdeDispositivo(b.dataset.id)));
+        tbody.querySelectorAll('.btn-baja').forEach(b =>
+            b.addEventListener('click', () => darDeBaja(b.dataset.id, b.dataset.nombre)));
+    } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-red-400 text-xs">Error cargando datos</td></tr>';
+    }
+}
+
+function pintarUltimaPrueba(d) {
+    // Nulo significa "sin probar", que no es lo mismo que "probado y falló".
+    if (!d.ultima_prueba_en) return '<span class="text-slate-500">sin probar</span>';
+    const cuando = escapeHtml(d.ultima_prueba_en.replace('T', ' ').slice(0, 16));
+    const color = d.ultima_prueba_ok ? 'text-[#34e59e]' : 'text-red-400';
+    const texto = d.ultima_prueba_ok ? 'correcta' : 'falló';
+    return `<span class="${color}">${texto}</span> <span class="text-slate-500">${cuando}</span>`;
+}
+
+// ── Acciones ────────────────────────────────────────────────────────────────
+
+async function crearSede() {
+    const nombre = document.getElementById('sede-nombre').value.trim();
+    if (!nombre) { showToast('La sede necesita un nombre', 'error'); return; }
+    try {
+        const res = await apiFetch(`${API}/sedes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                nombre,
+                direccion: document.getElementById('sede-direccion').value.trim() || null,
+                zona_horaria: document.getElementById('sede-zona').value.trim() || 'America/Bogota',
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'No se pudo crear');
+        showToast(`Sede ${data.nombre} creada`, 'success');
+        document.getElementById('sede-nombre').value = '';
+        document.getElementById('sede-direccion').value = '';
+        await cargarSedes();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function borrarSede(id, nombre) {
+    if (!confirm(`¿Borrar la sede "${nombre}"?`)) return;
+    try {
+        const res = await apiFetch(`${API}/sedes/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.detail || 'No se pudo borrar');
+        }
+        showToast('Sede borrada', 'success');
+        await cargarSedes();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function crearDispositivo() {
+    const tipo = document.getElementById('disp-tipo').value;
+    const sedeId = document.getElementById('disp-sede').value;
+    const direccion = document.getElementById('disp-direccion').value.trim();
+    if (!tipo) { showToast('Elegí un tipo de biométrico', 'error'); return; }
+    if (!sedeId) { showToast('Creá una sede primero', 'error'); return; }
+    if (!direccion) { showToast('Hace falta la dirección del aparato', 'error'); return; }
+
+    const password = document.getElementById('disp-password').value;
+    const cuerpo = {
+        sede_id: parseInt(sedeId, 10),
+        tipo,
+        direccion,
+        puerto: parseInt(document.getElementById('disp-puerto').value, 10) || 80,
+        nombre: document.getElementById('disp-nombre').value.trim() || null,
+        usuario: document.getElementById('disp-usuario').value.trim() || null,
+        numero_serie: document.getElementById('disp-serie').value.trim() || null,
+    };
+    if (password) cuerpo.password = password;
+
+    try {
+        const res = await apiFetch(`${API}/dispositivos`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cuerpo),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'No se pudo crear');
+        showToast(data.reutilizado
+            ? `Ficha actualizada: ya existía un aparato con la serie ${data.numero_serie}`
+            : 'Biométrico agregado', 'success');
+        // La contraseña no se deja en el formulario.
+        document.getElementById('disp-password').value = '';
+        document.getElementById('disp-direccion').value = '';
+        document.getElementById('disp-nombre').value = '';
+        document.getElementById('disp-serie').value = '';
+        await cargarSedes();
+        await cargarTablaDispositivos();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function probarDispositivo(id) {
+    showToast('Probando conexión...', 'info');
+    try {
+        const res = await apiFetch(`${API}/dispositivos/${id}/probar`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'No se pudo probar');
+        const r = data.resultado;
+        showToast(r.ok ? `✓ ${r.mensaje}` : `✗ ${r.mensaje}`, r.ok ? 'success' : 'error');
+        (data.avisos || []).forEach(a => showToast(a, 'info'));
+        await cargarTablaDispositivos();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function descargarDiagnostico(id) {
+    try {
+        const res = await apiFetch(`${API}/dispositivos/${id}/diagnostico`);
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.detail || 'No se pudo generar');
+        }
+        const texto = await res.text();
+        const url = URL.createObjectURL(new Blob([texto], { type: 'text/plain' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `diagnostico-dispositivo-${id}.txt`;
+        a.click();
+        URL.revokeObjectURL(url);
+        await cargarTablaDispositivos();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function sincronizarDesdeDispositivo(id) {
+    showToast('Sincronizando empleados...', 'info');
+    try {
+        const res = await apiFetch(`${API}/empleados/sync?dispositivo_id=${id}`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'No se pudo sincronizar');
+        // Corre en segundo plano: el resultado se consulta aparte.
+        showToast(data.message || 'Sincronización iniciada', 'success');
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}
+
+async function darDeBaja(id, nombre) {
+    if (!confirm(`¿Dar de baja "${nombre}"?\n\nSu histórico se conserva y sigue saliendo en los informes; solo deja de consultarse.`)) return;
+    try {
+        const res = await apiFetch(`${API}/dispositivos/${id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('No se pudo dar de baja');
+        showToast('Biométrico dado de baja', 'success');
+        await cargarTablaDispositivos();
+    } catch (e) { showToast(`Error: ${e.message}`, 'error'); }
+}

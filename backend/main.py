@@ -267,7 +267,7 @@ def ejecutar_extraccion(start_date: str, end_date: str):
 sync_state = {"is_running": False, "progress": "Inactivo", "last_result": None}
 
 
-def ejecutar_sync():
+def ejecutar_sync(dispositivo_id=None):
     if sync_state["is_running"]:
         return
     db = SessionLocal()
@@ -279,7 +279,8 @@ def ejecutar_sync():
             print(f"[SYNC EMPLEADOS] {msg}")
             sync_state["progress"] = msg
 
-        result = sync_empleados(db, progress_callback=cb)
+        result = sync_empleados(db, dispositivo_id=dispositivo_id,
+                                progress_callback=cb)
         sync_state["last_result"] = result
         sync_state["progress"] = (
             f"Sincronización completada: {result['creados']} creados, "
@@ -750,11 +751,19 @@ def forzar_extraccion(
 @app.post("/api/empleados/sync")
 def sincronizar_empleados(
     background_tasks: BackgroundTasks,
+    dispositivo_id: Optional[int] = None,
     user: models.Usuario = Depends(require_perm("sync_empleados")),
 ):
+    """Sincroniza empleados y credenciales desde un biométrico.
+
+    `dispositivo_id` dice contra QUÉ aparato. Sin él se usa el único activo,
+    para que el camino heredado siga funcionando; con varios dispositivos
+    activos, sincronizar sin indicarlo falla en voz alta, porque colgar las
+    credenciales del aparato equivocado las haría irresolubles.
+    """
     if sync_state["is_running"]:
         return {"message": "Ya hay una sincronización en curso."}
-    background_tasks.add_task(ejecutar_sync)
+    background_tasks.add_task(ejecutar_sync, dispositivo_id)
     return {"message": "Sincronización de empleados iniciada."}
 
 
